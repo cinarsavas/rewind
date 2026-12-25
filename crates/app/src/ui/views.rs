@@ -1055,11 +1055,7 @@ fn clips_page(app: &mut RewindApp, ui: &mut egui::Ui) {
                 let before = app.cfg.clip_zoom;
                 let mut zoom = before;
                 let zr = ui
-                    .add(
-                        egui::Slider::new(&mut zoom, 0.75..=2.5)
-                            .show_value(false)
-                            .trailing_fill(true),
-                    )
+                    .add(Slider::new(&mut zoom, 0.75..=2.5).show_value(false))
                     .on_hover_text(t("Thumbnail size (Ctrl + mouse wheel)"));
                 ui.label(muted("Size"));
                 let wheel = ui.input(|i| {
@@ -1833,11 +1829,7 @@ fn settings_page(app: &mut RewindApp, ui: &mut egui::Ui, _ctx: &egui::Context) {
                     d.bitrate_kbps = estimate::suggested_bitrate_kbps(h, d.fps);
                 }
                 let mut mbps = d.bitrate_kbps as f32 / 1000.0;
-                ui.add(
-                    egui::Slider::new(&mut mbps, 2.0..=100.0)
-                        .suffix(" Mbps")
-                        .trailing_fill(true),
-                );
+                ui.add(Slider::new(&mut mbps, 2.0..=100.0).suffix(" Mbps"));
                 d.bitrate_kbps = (mbps * 1000.0) as u32;
             },
         );
@@ -1860,9 +1852,7 @@ fn settings_page(app: &mut RewindApp, ui: &mut egui::Ui, _ctx: &egui::Context) {
                 let mut pct = app.draft.audio.desktop_volume * 100.0;
                 ui.add_enabled(
                     app.draft.audio.desktop_enabled,
-                    egui::Slider::new(&mut pct, 0.0..=200.0)
-                        .suffix("%")
-                        .trailing_fill(true),
+                    Slider::new(&mut pct, 0.0..=200.0).suffix("%"),
                 );
                 app.draft.audio.desktop_volume = pct / 100.0;
             },
@@ -1891,9 +1881,7 @@ fn settings_page(app: &mut RewindApp, ui: &mut egui::Ui, _ctx: &egui::Context) {
                 let mut pct = app.draft.audio.mic_volume * 100.0;
                 ui.add_enabled(
                     app.draft.audio.mic_enabled,
-                    egui::Slider::new(&mut pct, 0.0..=400.0)
-                        .suffix("%")
-                        .trailing_fill(true),
+                    Slider::new(&mut pct, 0.0..=400.0).suffix("%"),
                 );
                 app.draft.audio.mic_volume = pct / 100.0;
             },
@@ -1905,11 +1893,7 @@ fn settings_page(app: &mut RewindApp, ui: &mut egui::Ui, _ctx: &egui::Context) {
             if text_button(ui, None, "Refresh devices", true).clicked() {
                 app.refresh_audio_devices();
             }
-            ui.add(
-                egui::Slider::new(&mut app.draft.audio.bitrate_kbps, 96..=320)
-                    .suffix(" kbps")
-                    .trailing_fill(true),
-            );
+            ui.add(Slider::new(&mut app.draft.audio.bitrate_kbps, 96..=320).suffix(" kbps"));
         });
     });
 
@@ -1930,18 +1914,16 @@ fn settings_page(app: &mut RewindApp, ui: &mut egui::Ui, _ctx: &egui::Context) {
         };
         setting_row(ui, "Replay length", &hint, false, |ui| {
             ui.add(
-                egui::Slider::new(&mut app.draft.buffer_secs, 10..=600)
+                Slider::new(&mut app.draft.buffer_secs, 10..=600)
                     .suffix(" s")
-                    .logarithmic(true)
-                    .trailing_fill(true),
+                    .logarithmic(true),
             );
         });
         setting_row(ui, "Memory limit", "", false, |ui| {
             ui.add(
-                egui::Slider::new(&mut app.draft.buffer_max_mb, 256..=8192)
+                Slider::new(&mut app.draft.buffer_max_mb, 256..=8192)
                     .suffix(" MB")
-                    .logarithmic(true)
-                    .trailing_fill(true),
+                    .logarithmic(true),
             );
         });
         setting_row(ui, "File format", "", false, |ui| {
@@ -1986,7 +1968,7 @@ fn settings_page(app: &mut RewindApp, ui: &mut egui::Ui, _ctx: &egui::Context) {
             |ui| {
                 let off = t("Off").to_string();
                 ui.add(
-                    egui::Slider::new(&mut app.draft.storage_limit_gb, 0..=500)
+                    Slider::new(&mut app.draft.storage_limit_gb, 0..=500)
                         .custom_formatter(move |v, _| {
                             if v < 0.5 {
                                 off.clone()
@@ -1994,7 +1976,7 @@ fn settings_page(app: &mut RewindApp, ui: &mut egui::Ui, _ctx: &egui::Context) {
                                 format!("{v:.0} GB")
                             }
                         })
-                        .trailing_fill(true),
+                        ,
                 );
             },
         );
@@ -2035,11 +2017,7 @@ fn settings_page(app: &mut RewindApp, ui: &mut egui::Ui, _ctx: &egui::Context) {
             segmented(ui, &mut d.overlay_corner, &items);
         });
         setting_row(ui, "Duration", "", false, |ui| {
-            ui.add(
-                egui::Slider::new(&mut d.overlay_secs, 1..=10)
-                    .suffix(" s")
-                    .trailing_fill(true),
-            );
+            ui.add(Slider::new(&mut d.overlay_secs, 1..=10).suffix(" s"));
         });
         let mut preview = false;
         setting_row(
@@ -2170,6 +2148,7 @@ fn about_page(app: &mut RewindApp, ui: &mut egui::Ui) {
     card(ui, |ui| {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
+                ui.set_max_width((ui.available_width() - 200.0).max(200.0));
                 ui.label(bold("Something not working?"));
                 ui.label(muted("Copies version, settings, encoder, voice status and recent errors (no clips, no personal files) so you can paste them into a bug report."));
             });
@@ -3014,11 +2993,7 @@ fn addons_page(app: &mut RewindApp, ui: &mut egui::Ui) {
             "Higher picks up quieter speech but wakes more often.",
             false,
             |ui| {
-                ui.add(
-                    egui::Slider::new(&mut app.draft.voice.sensitivity, 0.0..=1.0)
-                        .show_value(false)
-                        .trailing_fill(true),
-                );
+                ui.add(Slider::new(&mut app.draft.voice.sensitivity, 0.0..=1.0).show_value(false));
             },
         );
         setting_row(
@@ -3354,11 +3329,7 @@ fn addons_page(app: &mut RewindApp, ui: &mut egui::Ui) {
                 |ui| {
                     ui.add_enabled_ui(glass::on(), |ui| {
                         ui.label(muted("Tinted"));
-                        ui.add(
-                            egui::Slider::new(&mut app.draft.glass_tint, 0.0..=1.0)
-                                .show_value(false)
-                                .trailing_fill(true),
-                        );
+                        ui.add(Slider::new(&mut app.draft.glass_tint, 0.0..=1.0).show_value(false));
                         ui.label(muted("Clear"));
                     });
                 },

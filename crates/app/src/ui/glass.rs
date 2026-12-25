@@ -345,6 +345,22 @@ pub struct ThumbLook {
 /// how much larger the lifted lens is than the knob. `track` is what the thumb moves along:
 /// positions are kept relative to it, so a resized window isn't a motion.
 pub fn thumb(ui: &Ui, id: Id, track: Rect, target: Rect, held: bool, grow: Vec2) -> ThumbLook {
+    thumb_with(ui, id, track, target, held, grow, TRAVEL)
+}
+
+/// Response and damping of a thumb on its way to a place it wasn't dragged to.
+pub const TRAVEL: (f32, f32) = (0.30, 0.82);
+
+/// [`thumb`] with its own spring towards the target.
+pub fn thumb_with(
+    ui: &Ui,
+    id: Id,
+    track: Rect,
+    target: Rect,
+    held: bool,
+    grow: Vec2,
+    follow: (f32, f32),
+) -> ThumbLook {
     let ctx = ui.ctx();
     let id = id.with("glass-thumb");
     let origin = track.left();
@@ -361,7 +377,7 @@ pub fn thumb(ui: &Ui, id: Id, track: Rect, target: Rect, held: bool, grow: Vec2)
         },
     };
     let dt = frame_time(ctx);
-    let mut moving = t.pos.step(goal, 0.30, 0.82, dt, 0.02);
+    let mut moving = t.pos.step(goal, follow.0, follow.1, dt, 0.02);
     moving |= t.width.step(target.width(), 0.30, 0.9, dt, 0.05);
     let far = (t.pos.value - goal).abs() > target.width() * 0.18;
     if far && t.lift.value < 0.3 && theme::animations_on() {
