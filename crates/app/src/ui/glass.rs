@@ -407,6 +407,54 @@ pub fn thumb_with(
     }
 }
 
+/// [`thumb`] for a list: it travels up and down, and stretches that way too.
+pub fn thumb_vertical(
+    ui: &Ui,
+    id: Id,
+    track: Rect,
+    target: Rect,
+    held: bool,
+    grow: Vec2,
+    follow: (f32, f32),
+) -> ThumbLook {
+    // The same motion with the axes swapped.
+    let swap = |r: Rect| Rect::from_min_max(pos2(r.top(), r.left()), pos2(r.bottom(), r.right()));
+    let look = thumb_with(
+        ui,
+        id,
+        swap(track),
+        swap(target),
+        held,
+        vec2(grow.y, grow.x),
+        follow,
+    );
+    ThumbLook {
+        rect: swap(look.rect),
+        lift: look.lift,
+    }
+}
+
+/// The selected row of the side bar at rest: a sheet of glass in the accent colour. It gives
+/// way to the lens as that lifts. For a place reserved under the labels.
+pub fn selected_row(ui: &Ui, t: &ThumbLook) -> Shape {
+    let Some(look) = LOOK.get() else {
+        return Shape::Noop;
+    };
+    Sheet {
+        tint: pal().accent,
+        tint_alpha: 0.30,
+        follow: 0.0,
+        ..Sheet::new(
+            &look,
+            look.materials.regular,
+            t.rect,
+            t.rect.height() / 2.0,
+            ui.opacity() * (1.0 - t.lift),
+        )
+    }
+    .shape()
+}
+
 /// Paint a thumb whose knob has the colour `knob`. At rest that's two plain shapes; only a
 /// lifted one is glass.
 pub fn paint_thumb(ui: &Ui, t: &ThumbLook, knob: Color32) {
@@ -426,17 +474,21 @@ pub fn paint_thumb(ui: &Ui, t: &ThumbLook, knob: Color32) {
     m.refraction *= t.lift;
     m.outer_refraction *= t.lift;
     m.dark_edge *= t.lift;
+    // A lens without a knob (over labels) has nothing to turn back into: it thins out as it
+    // sinks instead.
+    let solid = f32::from(knob.a()) / 255.0;
+    let presence = solid + (1.0 - solid) * (t.lift * 2.5).min(1.0);
     let sheet = Sheet {
         tint: knob,
-        tint_alpha: (1.0 - t.lift * 1.35).max(0.0).powf(1.2),
+        tint_alpha: solid * (1.0 - t.lift * 1.35).max(0.0).powf(1.2),
         follow: 0.0,
         live: true,
-        ..Sheet::new(&look, m, t.rect, radius, ui.opacity())
+        ..Sheet::new(&look, m, t.rect, radius, ui.opacity() * presence)
     };
     ui.painter().add(sheet.shape());
 }
 
-/// The highlight of a selected segment or side-bar row.
+/// The highlight of a selected segment.
 pub fn selection(ui: &Ui, rect: Rect, radius: f32, strength: f32) {
     let p = pal();
     let r = CornerRadius::same(radius.min(255.0) as u8);

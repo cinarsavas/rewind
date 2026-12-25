@@ -300,6 +300,10 @@ fn nav(app: &mut RewindApp, ui: &mut egui::Ui) {
     });
     ui.add_space(22.0);
 
+    // The selected row goes under the labels, but where it is depends on all of them.
+    let under = ui.painter().add(egui::Shape::Noop);
+    let mut rows: Vec<(Page, egui::Response)> = Vec::with_capacity(5);
+    let mut go = None;
     for (page, icon, name) in [
         (Page::Replay, Icon::Record, "Replay"),
         (Page::Clips, Icon::Clips, "Clips"),
@@ -307,11 +311,19 @@ fn nav(app: &mut RewindApp, ui: &mut egui::Ui) {
         (Page::Addons, Icon::Addons, "Add-ons"),
         (Page::About, Icon::Info, "About"),
     ] {
-        if nav_item(ui, icon, name, app.page == page).clicked() {
-            app.set_page(page);
-            if page == Page::Clips {
-                app.refresh_clips(true);
-            }
+        let row = nav_item(ui, icon, name, app.page == page);
+        if row.clicked() {
+            go = Some(page);
+        }
+        rows.push((page, row));
+    }
+    if glass::on() {
+        go = go.or(nav_selection(app.page, ui, under, &rows));
+    }
+    if let Some(page) = go {
+        app.set_page(page);
+        if page == Page::Clips {
+            app.refresh_clips(true);
         }
     }
 
@@ -359,8 +371,70 @@ fn nav(app: &mut RewindApp, ui: &mut egui::Ui) {
     });
 }
 
+/// The glass over the selected row. It slides to a new page as a clear lens, and can be
+/// dragged along the menu: letting go opens the page under it, which is returned.
+fn nav_selection(
+    current: Page,
+    ui: &egui::Ui,
+    under: egui::layers::ShapeIdx,
+    rows: &[(Page, egui::Response)],
+) -> Option<Page> {
+    let selected = &rows.iter().find(|(p, _)| *p == current)?.1;
+    let track = rows
+        .iter()
+        .fold(egui::Rect::NOTHING, |all, (_, r)| all.union(r.rect));
+    let dragged = rows
+        .iter()
+        .find(|(_, r)| r.dragged() || r.drag_stopped())
+        .and_then(|(_, r)| Some((r, r.interact_pointer_pos()?.y)));
+    let half = selected.rect.height() / 2.0;
+    let mut target = selected.rect;
+    let mut go = None;
+    if let Some((row, y)) = dragged {
+        let y = y.clamp(track.top() + half, track.bottom() - half);
+        target = target.translate(vec2(0.0, y - target.center().y));
+        if row.drag_stopped() {
+            let distance = |r: &egui::Response| (r.rect.center().y - y).abs();
+            go = rows
+                .iter()
+                .min_by(|a, b| distance(&a.1).total_cmp(&distance(&b.1)))
+                .map(|(p, _)| *p)
+                .filter(|p| *p != current);
+        }
+    }
+    let held = dragged.is_some() || selected.is_pointer_button_down_on();
+    let look = glass::thumb_vertical(
+        ui,
+        ui.scope_id().with("nav-selection"),
+        track,
+        target,
+        held,
+        vec2(8.0, 8.0),
+        if dragged.is_some() {
+            (0.13, 0.92)
+        } else {
+            glass::TRAVEL
+        },
+    );
+    ui.painter().set(under, glass::selected_row(ui, &look));
+    if look.lift > 0.01 {
+        // Over the labels, so it bends them as it passes.
+        glass::paint_thumb(ui, &look, Color32::TRANSPARENT);
+    }
+    go
+}
+
 fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
+    let glassy = glass::on();
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(ui.available_width(), 42.0),
+        if glassy {
+            Sense::click_and_drag()
+        } else {
+            Sense::click()
+        },
+    );
+    let round = CornerRadius::same(if glassy { 21 } else { 11 });
     let sel = ui
         .ctx()
         .animate_bool_with_time(resp.id.with("selected"), selected, anim_time(0.22));
@@ -374,17 +448,21 @@ fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool) -> egui:
         let hover_fill =
             Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (215.0 * hover) as u8);
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(11), hover_fill);
-        let h = 10.0 * hover;
-        ui.painter().rect_filled(
-            egui::Rect::from_center_size(pos2(rect.left() + 1.5, rect.center().y), vec2(3.0, h)),
-            CornerRadius::same(2),
-            pal().accent.gamma_multiply(0.55),
-        );
+            .rect_filled(rect, round, glass::thin(hover_fill, 0.6));
+        if !glassy {
+            let h = 10.0 * hover;
+            ui.painter().rect_filled(
+                egui::Rect::from_center_size(
+                    pos2(rect.left() + 1.5, rect.center().y),
+                    vec2(3.0, h),
+                ),
+                CornerRadius::same(2),
+                pal().accent.gamma_multiply(0.55),
+            );
+        }
     }
-    if sel > 0.0 && glass::on() {
-        glass::selection(ui, rect, 14.0, sel);
-    } else if sel > 0.0 {
+    // On glass one selection slides between the rows, see `nav_selection`.
+    if sel > 0.0 && !glassy {
         ui.painter().rect_filled(
             rect,
             CornerRadius::same(11),

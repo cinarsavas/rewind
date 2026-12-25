@@ -2,10 +2,14 @@
 
 All notable changes are listed here. The section for a tag becomes that release's notes.
 
-## [Unreleased]
+## [0.3.11]
+
+### Added
+- **Liquid Glass side bar.** The selected page is a capsule of glass that slides to the page you pick, turning into a clear lens over the labels on the way. You can also drag it along the menu.
 
 ### Fixed
 - **The Whisper check add-on can be downloaded again.** Add-ons said "Not available from this release" because whisper.cpp moved its Windows builds, so 0.3.8 and 0.3.10 were published without it.
+- Liquid Glass: segmented buttons no longer flash dark for a moment as the selection lands.
 
 ## [0.3.10]
 
