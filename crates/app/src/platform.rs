@@ -16,7 +16,15 @@ fn wide(s: &str) -> Vec<u16> {
 /// Returns false if another Rewind is already running (the mutex lives for the whole process).
 pub fn acquire_single_instance() -> bool {
     unsafe {
-        let name = wide("Local\\RewindInstantReplaySingleInstance");
+        let mut name = String::from("Local\\RewindInstantReplaySingleInstance");
+        if let Some(dir) = rewind_core::config::Config::dir_override() {
+            // A separate settings folder is a separate Rewind.
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            dir.hash(&mut h);
+            name.push_str(&format!("-{:x}", h.finish()));
+        }
+        let name = wide(&name);
         let handle = CreateMutexW(null(), 0, name.as_ptr());
         let already = GetLastError() == ERROR_ALREADY_EXISTS;
         // The handle is intentionally leaked: the OS releases it when the process exits.
@@ -256,6 +264,56 @@ fn file_description(exe: &Path) -> Option<String> {
 
 /// Put files on the clipboard the way Explorer's Copy does, so they can be pasted into
 /// Discord, WhatsApp, a chat window or a folder.
+/// Put text on the Windows clipboard directly (egui's own clipboard support isn't compiled
+/// in, so its copy did nothing).
+pub fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::GlobalFree;
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows_sys::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+    };
+    const CF_UNICODETEXT: u32 = 13;
+    // Windows wants CRLF line ends for text other apps paste.
+    let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let mem = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2);
+        if mem.is_null() {
+            return Err("out of memory".into());
+        }
+        let dst = GlobalLock(mem) as *mut u16;
+        if dst.is_null() {
+            GlobalFree(mem);
+            return Err("couldn't lock clipboard memory".into());
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+        GlobalUnlock(mem);
+        // Another app may hold the clipboard for a moment (clipboard managers do).
+        let mut opened = false;
+        for _ in 0..10 {
+            if OpenClipboard(null_mut()) != 0 {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        if !opened {
+            GlobalFree(mem);
+            return Err("the clipboard is busy, try again".into());
+        }
+        EmptyClipboard();
+        let set = SetClipboardData(CF_UNICODETEXT, mem);
+        CloseClipboard();
+        if set.is_null() {
+            GlobalFree(mem);
+            return Err("couldn't copy the text".into());
+        }
+        Ok(())
+    }
+}
+
 pub fn copy_files_to_clipboard(paths: &[std::path::PathBuf]) -> Result<(), String> {
     use windows_sys::Win32::Foundation::GlobalFree;
     use windows_sys::Win32::System::DataExchange::{

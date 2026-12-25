@@ -10,8 +10,9 @@
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
-use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::OnceLock;
+use std::time::Instant;
 
 use rewind_core::config::Corner;
 use rewind_core::toast::{
@@ -21,6 +22,7 @@ use rewind_core::toast::{
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT, SIZE};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::{GetCurrentThreadId, INFINITE};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -73,20 +75,41 @@ impl ToastColors {
 
 pub struct Overlay {
     tx: Sender<Cmd>,
+    /// The overlay thread says its id once its window exists; it's needed to wake it.
+    ready: Receiver<u32>,
+    thread: OnceLock<u32>,
 }
 
 impl Overlay {
     pub fn spawn() -> Overlay {
         let (tx, rx) = channel();
+        let (ready_tx, ready) = channel();
         std::thread::Builder::new()
             .name("rewind-overlay".into())
-            .spawn(move || run(rx))
+            .spawn(move || run(rx, ready_tx))
             .ok();
-        Overlay { tx }
+        Overlay {
+            tx,
+            ready,
+            thread: OnceLock::new(),
+        }
+    }
+
+    fn send(&self, cmd: Cmd) {
+        if self.tx.send(cmd).is_err() {
+            return;
+        }
+        let thread = *self
+            .thread
+            .get_or_init(|| self.ready.recv().unwrap_or_default());
+        // An empty message ends the thread's sleep; it then looks at the channel.
+        unsafe {
+            PostThreadMessageW(thread, WM_NULL, 0, 0);
+        }
     }
 
     pub fn show(&self, spec: ToastSpec, corner: Corner, secs: u32, colors: ToastColors) {
-        let _ = self.tx.send(Cmd::Show {
+        self.send(Cmd::Show {
             spec,
             corner,
             secs: secs as f32,
@@ -97,7 +120,7 @@ impl Overlay {
 
 impl Drop for Overlay {
     fn drop(&mut self) {
-        let _ = self.tx.send(Cmd::Quit);
+        self.send(Cmd::Quit);
     }
 }
 
@@ -131,7 +154,7 @@ struct Active {
     shown: Option<(u8, i32)>,
 }
 
-fn run(rx: std::sync::mpsc::Receiver<Cmd>) {
+fn run(rx: Receiver<Cmd>, ready: Sender<u32>) {
     unsafe {
         let hinstance = GetModuleHandleW(null());
         let class_name = wide("RewindOverlayWindow");
@@ -160,6 +183,8 @@ fn run(rx: std::sync::mpsc::Receiver<Cmd>) {
         }
         // Keep the toast out of recordings and screenshots (Windows 10 2004+).
         SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        // Creating the window gave this thread its message queue, so it can be woken now.
+        let _ = ready.send(GetCurrentThreadId());
 
         let screen_dc = GetDC(null_mut());
         let mut active: Option<Active> = None;
@@ -172,21 +197,26 @@ fn run(rx: std::sync::mpsc::Receiver<Cmd>) {
             }
 
             // Wake 60 times a second only while a toast is fading or sliding. While it sits
-            // still, sleep until the fade-out starts; when idle, sleep long. Either way the
-            // thread costs next to nothing while a game is running.
+            // still, sleep until the fade-out starts; when idle, sleep until a message comes
+            // in, so the thread costs nothing while a game is running.
             let wait = match &active {
                 Some(a) => {
                     let t = a.started.elapsed().as_secs_f32();
                     if t >= FADE_IN && a.shown == Some((255, 0)) {
                         let until_fade = a.total - FADE_OUT - t;
-                        ((until_fade * 1000.0) as u64).clamp(16, 400)
+                        ((until_fade * 1000.0) as u32).clamp(16, 400)
                     } else {
                         16
                     }
                 }
-                None => 400,
+                None => INFINITE,
             };
-            match rx.recv_timeout(Duration::from_millis(wait)) {
+            let mut cmd = rx.try_recv();
+            if matches!(cmd, Err(TryRecvError::Empty)) {
+                MsgWaitForMultipleObjectsEx(0, null(), wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                cmd = rx.try_recv();
+            }
+            match cmd {
                 Ok(Cmd::Show {
                     spec,
                     corner,
@@ -198,8 +228,8 @@ fn run(rx: std::sync::mpsc::Receiver<Cmd>) {
                     }
                     active = start_toast(hwnd, screen_dc, &spec, corner, secs, &colors);
                 }
-                Ok(Cmd::Quit) | Err(RecvTimeoutError::Disconnected) => break,
-                Err(RecvTimeoutError::Timeout) => {}
+                Ok(Cmd::Quit) | Err(TryRecvError::Disconnected) => break,
+                Err(TryRecvError::Empty) => {}
             }
 
             if let Some(a) = &active {

@@ -41,6 +41,7 @@
 | **Smooth UI** | Fades, staggered lists, sliding navigation and a live buffer ring, plus eased smooth scrolling and switchable toggle effects. **Each can be switched off** for slow PCs. |
 | **Voice clipping** *(optional add-on)* | Say "clip that" to save. Runs offline on your PC; the engine and a small language model download on demand. |
 | **Themes** *(optional add-ons)* | Mint (built in) plus downloadable themes, or [make your own](docs/THEMES.md). |
+| **Liquid Glass** *(optional add-on)* | Cards, buttons and switches become glass that bends and blurs what is behind them, with any theme. |
 | **Toggle effects** *(optional add-on)* | Shine, Sparkle, Creeper, Ripple, Confetti, Comet, Bloom and Bolt effects when a switch turns on. |
 | **Presets** | Low-end PC, Balanced and High quality, in one click. |
 
@@ -51,6 +52,9 @@
 <p align="center">
   <img src="docs/screenshots/theme-ember.png" width="49%" alt="Ember theme">
   <img src="docs/screenshots/theme-paper.png" width="49%" alt="Paper (light) theme">
+</p>
+<p align="center">
+  <img src="docs/screenshots/glass.png" width="780" alt="The Liquid Glass add-on">
 </p>
 <sub>Screenshots are rendered from Rewind's own widget code; thumbnails are placeholders.</sub>
 
@@ -90,6 +94,7 @@ Open the **Add-ons** page. Nothing is installed by default.
 
 - **Voice clipping**: download the speech engine (about 15 MB) and a language (about 40 MB), turn it on, and say your phrase. Phrases are matched by sound, so words the small model doesn't know still work. A noise gate keeps recognition idle during silence, so it costs almost no CPU. Recognition happens on your PC; no audio is sent anywhere. Powered by [Vosk](https://alphacephei.com/vosk/).
 - **Themes**: pick one to download, or drop your own `.toml` into the themes folder. See [docs/THEMES.md](docs/THEMES.md).
+- **Liquid Glass**: draws the interface as glass, from clear to tinted. Works with every theme and turns itself off in low-power mode. Based on [rust-glass](https://github.com/MasterKPG/rust-glass).
 - **Toggle effects**: download the pack to unlock the effects played when a switch turns on. Effects stay off by default.
 
 Add-ons are downloaded from this repository's releases, only over HTTPS from GitHub hosts, and verified against a SHA-256 before use.
@@ -126,6 +131,6 @@ Project layout and design notes: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). C
 
 ## Credits and license
 
-Rewind is licensed **GPL-3.0-or-later** (see [LICENSE](LICENSE)). That matches its dependencies: libobs-rs is GPL-3.0 and OBS Studio is GPL-2.0-or-later. It builds on libobs from [OBS Studio](https://obsproject.com) via [libobs-rs](https://github.com/libobs-rs/libobs-rs), [egui](https://github.com/emilk/egui), [Vosk](https://alphacephei.com/vosk/) (optional) and the [Inter](https://rsms.me/inter/) typeface. Full list: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Rewind isn't affiliated with NVIDIA or the OBS Project.
+Rewind is licensed **GPL-3.0-or-later** (see [LICENSE](LICENSE)). That matches its dependencies: libobs-rs is GPL-3.0 and OBS Studio is GPL-2.0-or-later. It builds on libobs from [OBS Studio](https://obsproject.com) via [libobs-rs](https://github.com/libobs-rs/libobs-rs), [egui](https://github.com/emilk/egui), [Vosk](https://alphacephei.com/vosk/) (optional), [rust-glass](https://github.com/MasterKPG/rust-glass) (the Liquid Glass look) and the [Inter](https://rsms.me/inter/) typeface. Full list: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Rewind isn't affiliated with NVIDIA or the OBS Project.
 
 The installer and portable zip contain unmodified OBS Studio binaries, whose source is available at <https://github.com/obsproject/obs-studio>.

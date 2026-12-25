@@ -11,7 +11,7 @@ rewind-core = { path = "../core" }
 libobs-wrapper = "10"
 libobs-simple = "9"
 libobs-bootstrapper = "0.5"
-eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+eframe = { version = "0.37", default-features = false, features = ["clipboard", "default_fonts", "glow", "wayland", "x11"] }
 global-hotkey = "0.10"
 trash = "5"
 opener = { version = "0.9", features = ["reveal"] }

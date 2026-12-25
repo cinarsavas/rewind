@@ -419,7 +419,10 @@ fn run(
         unsafe { (vosk.model_free)(model) };
         return Ok(());
     }
-    if vocab.is_none() && find_word.is_none() {
+    let checked = vocab.is_some() || find_word.is_some();
+    // 100 000+ words with their sounds: only needed for the plan, not while listening.
+    drop(vocab);
+    if !checked {
         // No way to check words: an unknown one would make the whole grammar fail to load.
         listen_plan.grammar = listen_plan.spellings.clone();
         listen_plan.grammar.push("[unk]".into());

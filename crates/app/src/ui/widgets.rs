@@ -2,11 +2,13 @@
 
 use std::f32::consts::{PI, TAU};
 
+use eframe::egui::emath::Numeric;
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Pos2, Rect, Response,
     RichText, Sense, Shape, Stroke, StrokeKind, Ui,
 };
 
+use super::glass;
 use super::i18n::t;
 use super::theme::*;
 
@@ -287,7 +289,8 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, tip: &str, color: Color32) -> Respon
         } else {
             pal().card_hi
         };
-        ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(10), glass::thin(fill, 0.7));
     }
     let col = if pressed {
         pal().accent
@@ -333,13 +336,15 @@ pub fn text_button(ui: &mut Ui, icon: Option<Icon>, label: &str, enabled: bool) 
     } else {
         pal().card_hi
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
-    ui.painter().rect_stroke(
-        rect,
-        CornerRadius::same(10),
-        Stroke::new(1.0, pal().stroke),
-        StrokeKind::Inside,
-    );
+    if !glass::button(ui, resp.id, rect, 99.0, fill, 0.6, pressed) {
+        ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(10),
+            Stroke::new(1.0, pal().stroke),
+            StrokeKind::Inside,
+        );
+    }
     let col = if enabled { pal().text } else { pal().faint };
     let mut x = rect.left() + 14.0;
     if let Some(i) = icon {
@@ -387,7 +392,10 @@ pub fn primary_button(ui: &mut Ui, label: &str, keycap: Option<&str>, enabled: b
     } else {
         base
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(14), fill);
+    let solid = if enabled { 0.92 } else { 0.5 };
+    if !glass::button(ui, resp.id, rect, 99.0, fill, solid, pressed) {
+        ui.painter().rect_filled(rect, CornerRadius::same(14), fill);
+    }
     let fg = if enabled {
         pal().on_accent
     } else {
@@ -437,6 +445,9 @@ pub fn primary_button(ui: &mut Ui, label: &str, keycap: Option<&str>, enabled: b
 
 /// iOS-style switch.
 pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
+    if glass::on() {
+        return glass_toggle(ui, on);
+    }
     let (rect, mut resp) = ui.allocate_exact_size(vec2(42.0, 24.0), Sense::click());
     if resp.clicked() {
         *on = !*on;
@@ -477,6 +488,282 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// The switch as Liquid Glass: the knob lifts into a clear lens while it's pressed or moving.
+fn glass_toggle(ui: &mut Ui, on: &mut bool) -> Response {
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(51.0, 24.0), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+        if *on {
+            super::effects::queue_current(rect.center());
+        }
+    }
+    let knob = vec2(30.0, 20.0);
+    let home = if *on {
+        rect.right() - 2.0 - knob.x / 2.0
+    } else {
+        rect.left() + 2.0 + knob.x / 2.0
+    };
+    let look = glass::thumb(
+        ui,
+        resp.id,
+        rect,
+        Rect::from_center_size(pos2(home, rect.center().y), knob),
+        resp.is_pointer_button_down_on(),
+        vec2(12.0, 8.5),
+    );
+    // The track fills as the knob passes over it.
+    let from = rect.left() + 2.0 + knob.x / 2.0;
+    let t = ((look.rect.center().x - from) / (rect.width() - 4.0 - knob.x)).clamp(0.0, 1.0);
+    let r = CornerRadius::same(12);
+    ui.painter()
+        .rect_filled(rect, r, pal().text.gamma_multiply(0.20 * (1.0 - t)));
+    ui.painter()
+        .rect_filled(rect, r, pal().accent.gamma_multiply(t));
+    glass::paint_thumb(ui, &look, Color32::from_gray(250));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+type Formatter<'a> = Box<dyn Fn(f64, std::ops::RangeInclusive<usize>) -> String + 'a>;
+
+/// A slider: egui's own normally, rust-glass's on glass, where the knob lifts into a clear
+/// lens while it's held and the filled track shows through it.
+pub struct Slider<'a, N: Numeric> {
+    value: &'a mut N,
+    range: std::ops::RangeInclusive<N>,
+    suffix: &'a str,
+    logarithmic: bool,
+    show_value: bool,
+    formatter: Option<Formatter<'a>>,
+}
+
+impl<'a, N: Numeric> Slider<'a, N> {
+    pub fn new(value: &'a mut N, range: std::ops::RangeInclusive<N>) -> Self {
+        Self {
+            value,
+            range,
+            suffix: "",
+            logarithmic: false,
+            show_value: true,
+            formatter: None,
+        }
+    }
+    pub fn suffix(mut self, suffix: &'a str) -> Self {
+        self.suffix = suffix;
+        self
+    }
+    /// Needs a range above zero.
+    pub fn logarithmic(mut self, on: bool) -> Self {
+        self.logarithmic = on;
+        self
+    }
+    pub fn show_value(mut self, show: bool) -> Self {
+        self.show_value = show;
+        self
+    }
+    pub fn custom_formatter(
+        mut self,
+        f: impl Fn(f64, std::ops::RangeInclusive<usize>) -> String + 'a,
+    ) -> Self {
+        self.formatter = Some(Box::new(f));
+        self
+    }
+}
+
+impl<N: Numeric> egui::Widget for Slider<'_, N> {
+    fn ui(self, ui: &mut Ui) -> Response {
+        if glass::on() {
+            return glass_slider(ui, self);
+        }
+        let mut s = egui::Slider::new(self.value, self.range)
+            .suffix(self.suffix)
+            .logarithmic(self.logarithmic)
+            .show_value(self.show_value)
+            .trailing_fill(true);
+        if let Some(f) = self.formatter {
+            s = s.custom_formatter(f);
+        }
+        ui.add(s)
+    }
+}
+
+/// The sizes, springs and the end of the fill are those of rust-glass's slider.
+fn glass_slider<N: Numeric>(ui: &mut Ui, s: Slider<'_, N>) -> Response {
+    const KNOB: egui::Vec2 = vec2(37.0, 24.0);
+    const LIFTED: egui::Vec2 = vec2(57.8, 37.0);
+    const TRACK: f32 = 6.0;
+    /// How far the knob runs past each end of the track.
+    const PAST: f32 = 7.0;
+
+    let (lo, hi) = (s.range.start().to_f64(), s.range.end().to_f64());
+    let log = s.logarithmic && lo > 0.0;
+    let at = |t: f64| {
+        let t = t.clamp(0.0, 1.0);
+        if log {
+            lo * (hi / lo).powf(t)
+        } else {
+            lo + (hi - lo) * t
+        }
+    };
+    let place = |v: f64| {
+        let v = v.clamp(lo, hi);
+        if log {
+            (v / lo).ln() / (hi / lo).ln()
+        } else {
+            (v - lo) / (hi - lo)
+        }
+    };
+    let whole = |v: f64| if N::INTEGRAL { v.round() } else { v };
+    ui.horizontal(|ui| {
+        let size = vec2(ui.spacing().slider_width, 34.0);
+        let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        let x0 = rect.left() + KNOB.x / 2.0;
+        let x1 = rect.right() - KNOB.x / 2.0;
+        let to_x = |v: f64| x0 + (x1 - x0) * place(v) as f32;
+        let before = s.value.to_f64();
+        let mut value = before;
+
+        // Taking the knob off centre keeps it there under the pointer.
+        let held = resp.is_pointer_button_down_on();
+        let grab_id = resp.id.with("grab");
+        let mut over = 0.0;
+        let pointer = resp.interact_pointer_pos().filter(|_| held);
+        if let Some(p) = pointer {
+            let grab = match ui.data(|d| d.get_temp::<f32>(grab_id)) {
+                Some(g) => g,
+                None => {
+                    let off = p.x - to_x(before);
+                    let g = if off.abs() < LIFTED.x * 0.6 { off } else { 0.0 };
+                    ui.data_mut(|d| d.insert_temp(grab_id, g));
+                    g
+                }
+            };
+            let x = p.x - grab;
+            let past = x - x.clamp(x0, x1);
+            // It gives a little past the ends, like rubber.
+            over = past.signum() * 10.0 * (1.0 - 1.0 / (past.abs() * 0.055 + 1.0));
+            // Only a real drag changes the value, not taking hold of the knob.
+            if grab == 0.0 || (p.x - grab - to_x(before)).abs() > 0.01 {
+                let t = |x: f32| at(((x - x0) / (x1 - x0)) as f64);
+                value = if s.show_value {
+                    // The roundest number within reach of the pointer.
+                    let reach = ui.input(|i| i.aim_radius());
+                    egui::emath::smart_aim::best_in_range_f64(t(x - reach), t(x + reach))
+                } else {
+                    t(x)
+                };
+            }
+        } else {
+            ui.data_mut(|d| d.remove::<f32>(grab_id));
+        }
+        if resp.clicked() || resp.drag_started() {
+            resp.request_focus();
+        }
+        if resp.has_focus() {
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    resp.id,
+                    egui::EventFilter {
+                        horizontal_arrows: true,
+                        ..Default::default()
+                    },
+                )
+            });
+            let steps = ui.input(|i| {
+                i.num_presses(egui::Key::ArrowRight) as f64
+                    - i.num_presses(egui::Key::ArrowLeft) as f64
+            });
+            if steps != 0.0 {
+                value = if N::INTEGRAL {
+                    value + steps
+                } else {
+                    at(place(value) + steps / 40.0)
+                };
+            }
+        }
+        value = whole(value).clamp(lo, hi);
+
+        // Tight under the pointer, looser while catching up with a press elsewhere.
+        let center = pos2(
+            if pointer.is_some() {
+                to_x(value) + over
+            } else {
+                to_x(value)
+            },
+            rect.center().y,
+        );
+        let look = glass::thumb_with(
+            ui,
+            resp.id,
+            rect,
+            Rect::from_center_size(center, KNOB),
+            held,
+            LIFTED - KNOB,
+            if held { (0.13, 0.92) } else { glass::TRAVEL },
+        );
+        let track = Rect::from_center_size(rect.center(), vec2(size.x - 2.0 * PAST, TRACK));
+        let r = CornerRadius::same((TRACK / 2.0) as u8);
+        ui.painter()
+            .rect_filled(track, r, pal().text.gamma_multiply(0.20));
+        let end = fill_end(look.rect.center().x, track, x0, x1, LIFTED.x / 2.0);
+        // Clipped, so a very short fill still has the track's round end.
+        let filled = Rect::from_min_max(
+            track.min,
+            pos2(end.max(track.left() + TRACK), track.bottom()),
+        );
+        let clip = Rect::from_min_max(track.min, pos2(end, track.bottom())).expand2(vec2(0.0, 1.0));
+        ui.painter()
+            .with_clip_rect(clip.intersect(ui.clip_rect()))
+            .rect_filled(filled, r, pal().accent);
+        glass::paint_thumb(ui, &look, Color32::from_gray(250));
+        if ui.is_enabled() {
+            resp = resp.on_hover_cursor(egui::CursorIcon::Grab);
+        }
+
+        if value != before {
+            *s.value = N::from_f64(value);
+            resp.mark_changed();
+        }
+        if s.show_value {
+            // The number can be typed or dragged too.
+            let mut number = egui::DragValue::new(s.value)
+                .range(s.range.clone())
+                .speed(if N::INTEGRAL { 1.0 } else { (hi - lo) / 200.0 })
+                .max_decimals(1)
+                .suffix(s.suffix);
+            if let Some(f) = s.formatter {
+                number = number.custom_formatter(f);
+            }
+            if ui.add(number).changed() {
+                resp.mark_changed();
+            }
+        }
+        resp
+    })
+    .inner
+}
+
+/// Where the fill ends with the knob at `c`: under its middle, except near the ends, where it
+/// eases away so the track is full with the knob at the end and empty at the start.
+fn fill_end(c: f32, track: Rect, x0: f32, x1: f32, half: f32) -> f32 {
+    let ease = |x: f32, end: f32| {
+        let gap = x - end;
+        let span = (end + half * gap.signum() - x).abs().max(1.0);
+        let u = ((c - x) / (span * gap.signum())).clamp(0.0, 1.0);
+        if (c - x) * gap.signum() <= 0.0 {
+            end
+        } else {
+            c - gap * (1.0 - u) * (1.0 - u)
+        }
+    };
+    let e = if c - x0 < x1 - c {
+        ease(x0, track.left())
+    } else {
+        ease(x1, track.right())
+    };
+    e.clamp(track.left(), track.right())
+}
+
 /// A row of mutually exclusive pills. The highlight slides between options when animations
 /// are on. Returns true when the selection changed.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
@@ -491,14 +778,21 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
         .collect();
     let total_w: f32 = galleys.iter().map(|g| g.size().x + 26.0).sum::<f32>() + 8.0;
     let (rect, bg) = ui.allocate_exact_size(vec2(total_w, 36.0), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(11), pal().deep);
-    ui.painter().rect_stroke(
+    let glassy = glass::on();
+    let round = if glassy { 18 } else { 11 };
+    ui.painter().rect_filled(
         rect,
-        CornerRadius::same(11),
-        Stroke::new(1.0, pal().stroke),
-        StrokeKind::Inside,
+        CornerRadius::same(round),
+        glass::thin(pal().deep, 0.5),
     );
+    if !glassy {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(round),
+            Stroke::new(1.0, pal().stroke),
+            StrokeKind::Inside,
+        );
+    }
 
     let mut segs: Vec<Rect> = Vec::with_capacity(options.len());
     let mut x = rect.left() + 4.0;
@@ -511,7 +805,18 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
         x += w;
     }
     let selected = options.iter().position(|(o, _)| *o == *value);
-    if let Some(si) = selected {
+    let mut moving = None;
+    if let (Some(si), true) = (selected, glassy) {
+        let held = ui.input(|i| i.pointer.primary_down())
+            && ui.ctx().is_being_dragged(bg.id.with(("seg", si)))
+            || ui
+                .ctx()
+                .read_response(bg.id.with(("seg", si)))
+                .is_some_and(|r| r.is_pointer_button_down_on());
+        let look = glass::thumb(ui, bg.id, rect, segs[si], held, vec2(8.0, 8.0));
+        glass::selection(ui, look.rect, 99.0, 1.0 - 0.7 * look.lift);
+        moving = (look.lift > 0.01).then_some(look);
+    } else if let Some(si) = selected {
         let target = segs[si];
         let ax =
             ui.ctx()
@@ -534,8 +839,11 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
         let resp = ui.interact(seg, bg.id.with(("seg", i)), Sense::click());
         let is_sel = selected == Some(i);
         if !is_sel && resp.hovered() {
-            ui.painter()
-                .rect_filled(seg, CornerRadius::same(8), pal().card_hi);
+            ui.painter().rect_filled(
+                seg,
+                CornerRadius::same(if glassy { 14 } else { 8 }),
+                glass::thin(pal().card_hi, 0.6),
+            );
         }
         let col = if is_sel {
             pal().accent
@@ -553,6 +861,10 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
             *value = *opt;
             changed = true;
         }
+    }
+    // Over the labels, so the lens bends them as it passes.
+    if let Some(look) = &moving {
+        glass::paint_thumb(ui, look, Color32::TRANSPARENT);
     }
     changed
 }
@@ -572,11 +884,16 @@ pub fn setting_row(
     last: bool,
     control: impl FnOnce(&mut Ui),
 ) {
+    let known = ui.next_auto_id().with("row-controls");
+    let controls = ui.data(|d| d.get_temp::<f32>(known)).unwrap_or(0.0);
     ui.horizontal(|ui| {
         ui.set_min_height(48.0);
         // Keep the text to about 60% of the row so a long hint wraps onto a second line
         // instead of squeezing the control (text boxes, sliders) on the right.
-        let text_width = (ui.available_width() * 0.6).max(220.0);
+        // A row whose controls need more than the rest gives them the room they took last
+        // time, so the text never runs underneath them.
+        let row = ui.available_width();
+        let text_width = (row * 0.6).min(row - controls - 16.0).max(140.0);
         ui.vertical(|ui| {
             ui.set_max_width(text_width);
             ui.spacing_mut().item_spacing.y = 2.0;
@@ -587,7 +904,17 @@ pub fn setting_row(
                 ui.label(muted(t(hint)));
             }
         });
-        ui.with_layout(Layout::right_to_left(Align::Center), control);
+        let took = ui
+            .with_layout(Layout::right_to_left(Align::Center), control)
+            .response
+            .rect
+            .width();
+        if (took - controls).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(known, took));
+            // Lay the row out again before anything is shown.
+            ui.ctx()
+                .request_discard("setting row controls changed size");
+        }
     });
     if !last {
         let y = ui.cursor().top();
@@ -607,13 +934,15 @@ pub fn chip(ui: &mut Ui, text: &str) {
         .layout_no_wrap(text.to_string(), FontId::proportional(12.5), pal().muted);
     let (rect, _) = ui.allocate_exact_size(vec2(g.size().x + 20.0, 26.0), Sense::hover());
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(13), pal().deep);
-    ui.painter().rect_stroke(
-        rect,
-        CornerRadius::same(13),
-        Stroke::new(1.0, pal().stroke),
-        StrokeKind::Inside,
-    );
+        .rect_filled(rect, CornerRadius::same(13), glass::thin(pal().deep, 0.5));
+    if !glass::on() {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(13),
+            Stroke::new(1.0, pal().stroke),
+            StrokeKind::Inside,
+        );
+    }
     ui.painter().galley(
         pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0),
         g,
@@ -640,7 +969,7 @@ pub fn ring(ui: &mut Ui, size: f32, fraction: f32, active: bool, big: &str, smal
             Stroke::new(5.0, pal().accent.gamma_multiply(0.04 + 0.035 * k)),
         );
     }
-    p.circle_stroke(c, r, Stroke::new(9.0, pal().deep));
+    p.circle_stroke(c, r, Stroke::new(9.0, glass::thin(pal().deep, 0.6)));
     p.circle_stroke(c, r, Stroke::new(1.0, pal().stroke));
     let frac = fraction.clamp(0.0, 1.0);
     if frac > 0.002 {
@@ -702,7 +1031,10 @@ pub fn accent_pill(ui: &mut Ui, label: &str, enabled: bool) -> Response {
     } else {
         pal().hover
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(11), fill);
+    let solid = if enabled { 0.92 } else { 0.5 };
+    if !glass::button(ui, resp.id, rect, 99.0, fill, solid, pressed) {
+        ui.painter().rect_filled(rect, CornerRadius::same(11), fill);
+    }
     let fg = if enabled {
         pal().on_accent
     } else {
@@ -736,15 +1068,17 @@ pub fn danger_pill(ui: &mut Ui, label: &str) -> Response {
     } else {
         pal().danger_bg
     };
-    ui.painter().rect_filled(
-        rect,
-        CornerRadius::same(11),
-        if pressed {
-            fill.lerp_to_gamma(Color32::BLACK, 0.10)
-        } else {
-            fill
-        },
-    );
+    if !glass::button(ui, resp.id, rect, 99.0, fill, 0.9, pressed) {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(11),
+            if pressed {
+                fill.lerp_to_gamma(Color32::BLACK, 0.10)
+            } else {
+                fill
+            },
+        );
+    }
     let y = rect.center().y + if pressed { 1.0 } else { 0.0 };
     ui.painter().galley(
         pos2(rect.center().x - g.size().x / 2.0, y - g.size().y / 2.0),
@@ -758,7 +1092,7 @@ pub fn danger_pill(ui: &mut Ui, label: &str) -> Response {
 pub fn progress_bar(ui: &mut Ui, fraction: f32, width: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(width, 8.0), Sense::hover());
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(4), pal().deep);
+        .rect_filled(rect, CornerRadius::same(4), glass::thin(pal().deep, 0.6));
     let f = ui.ctx().animate_value_with_time(
         ui.next_auto_id(),
         fraction.clamp(0.0, 1.0),
@@ -768,5 +1102,26 @@ pub fn progress_bar(ui: &mut Ui, fraction: f32, width: f32) {
         let fill = Rect::from_min_size(rect.min, vec2((rect.width() * f).max(8.0), rect.height()));
         ui.painter()
             .rect_filled(fill, CornerRadius::same(4), pal().accent);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slider_is_empty_at_the_start_and_full_at_the_end() {
+        let track = Rect::from_min_max(pos2(7.0, 0.0), pos2(193.0, 6.0));
+        let end = |c: f32| fill_end(c, track, 18.5, 181.5, 28.9);
+        assert_eq!(end(18.5), 7.0);
+        assert_eq!(end(181.5), 193.0);
+        assert_eq!(end(100.0), 100.0);
+        // It never runs backwards on the way.
+        let mut last = 0.0;
+        for x in 0..=1630 {
+            let e = end(18.5 + x as f32 / 10.0);
+            assert!(e >= last - 1e-3, "{x}: {e} after {last}");
+            last = e;
+        }
     }
 }

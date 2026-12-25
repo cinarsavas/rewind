@@ -14,6 +14,7 @@ use rewind_core::i18n::{default_phrase, Lang};
 use rewind_core::library::{human_size, sanitize_file_name, unique_path, Clip};
 
 use super::effects;
+use super::glass;
 use super::i18n::{t, tf};
 use super::theme::*;
 use super::widgets::*;
@@ -28,7 +29,9 @@ pub fn draw(app: &mut RewindApp, root: &mut egui::Ui) {
     let ctx = root.ctx().clone();
     let ctx = &ctx;
     paint_background(root);
+    glass::page(root);
     let l = layout();
+    let glassy = glass::on();
     match &app.phase {
         Phase::Installing => {
             return splash(
@@ -48,16 +51,21 @@ pub fn draw(app: &mut RewindApp, root: &mut egui::Ui) {
     }
 
     egui::Panel::left("nav")
-        .exact_size(l.nav_width)
+        .exact_size(l.nav_width + if glassy { 10.0 } else { 0.0 })
+        .show_separator_line(!glassy)
         .frame(
             egui::Frame::new()
                 .fill(nav_fill())
-                .inner_margin(Margin::same(18)),
+                .inner_margin(Margin::same(if glassy { 24 } else { 18 })),
         )
-        .show(root, |ui| nav(app, ui));
+        .show(root, |ui| {
+            // On glass the side bar is a sheet of its own, floating a little off the edges.
+            glass::paint(ui, ui.max_rect().expand(14.0), 24.0, glass::Kind::Card);
+            nav(app, ui)
+        });
 
     let dirty = app.draft != app.cfg;
-    if dirty {
+    if dirty && !glassy {
         egui::Panel::bottom("apply_bar")
             .frame(
                 egui::Frame::new()
@@ -69,13 +77,7 @@ pub fn draw(app: &mut RewindApp, root: &mut egui::Ui) {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(t("You have unsaved changes")).color(pal().warn));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if accent_pill(ui, "Apply", true).clicked() {
-                            app.apply_settings();
-                        }
-                        if text_button(ui, None, "Revert", true).clicked() {
-                            app.draft = app.cfg.clone();
-                            app.capturing_hotkey = None;
-                        }
+                        apply_buttons(app, ui);
                     });
                 });
             });
@@ -151,6 +153,10 @@ pub fn draw(app: &mut RewindApp, root: &mut egui::Ui) {
                         Page::Addons => addons_page(app, ui),
                         Page::About => about_page(app, ui),
                     }
+                    if dirty && glassy {
+                        // Room to scroll the last row out from under the floating bar.
+                        ui.add_space(64.0);
+                    }
                 });
             });
             if smooth {
@@ -166,10 +172,39 @@ pub fn draw(app: &mut RewindApp, root: &mut egui::Ui) {
             }
         });
 
+    if dirty && glassy {
+        // A capsule over the page, so the page shows through it as it scrolls past.
+        egui::Area::new(egui::Id::unique("apply_bar"))
+            .anchor(egui::Align2::CENTER_BOTTOM, [l.nav_width / 2.0, -20.0])
+            .show(ctx, |ui| {
+                let frame = egui::Frame::new()
+                    .corner_radius(CornerRadius::same(28))
+                    .inner_margin(Margin::symmetric(12, 10));
+                glass::framed(ui, frame, glass::Kind::Floating(pal().card), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_space(10.0);
+                        ui.label(RichText::new(t("You have unsaved changes")).color(pal().warn));
+                        ui.add_space(24.0);
+                        apply_buttons(app, ui);
+                    });
+                });
+            });
+    }
     trim_window(app, ctx);
     rename_window(app, ctx);
     delete_window(app, ctx);
     toast(app, ctx);
+}
+
+/// Apply and Revert, for the bar that appears while there are unsaved changes.
+fn apply_buttons(app: &mut RewindApp, ui: &mut egui::Ui) {
+    if accent_pill(ui, "Apply", true).clicked() {
+        app.apply_settings();
+    }
+    if text_button(ui, None, "Revert", true).clicked() {
+        app.draft = app.cfg.clone();
+        app.capturing_hotkey = None;
+    }
 }
 
 /// Centre a content column of at most `content_width`, offset sideways for the page transition.
@@ -201,19 +236,43 @@ fn splash(root: &mut egui::Ui, title: &str, body: &str) {
 }
 
 fn failure(root: &mut egui::Ui, msg: &str) {
+    // A video setup failure is the graphics driver / GPU, not the internet.
+    let gpu = msg.to_lowercase().contains("reset obs video");
+    let logs = super::log_dir();
     egui::CentralPanel::default().frame(egui::Frame::new().fill(nav_fill())).show(root, |ui| {
         ui.vertical_centered(|ui| {
-            ui.add_space(ui.available_height() * 0.28);
+            ui.add_space(ui.available_height() * 0.26);
             ui.label(bold("Rewind couldn't start").size(24.0).color(pal().danger));
             ui.add_space(6.0);
-            ui.set_max_width(580.0);
+            ui.set_max_width(600.0);
             ui.label(RichText::new(msg).color(pal().muted));
-            ui.add_space(6.0);
-            if text_button(ui, Some(Icon::Copy), "Copy error", true).clicked() {
-                ui.ctx().copy_text(msg.to_string());
-            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                // Center the two buttons.
+                ui.add_space((ui.available_width() - 330.0).max(0.0) / 2.0);
+                if text_button(ui, Some(Icon::Copy), "Copy error", true).clicked() {
+                    // The error plus what OBS itself logged, which says why.
+                    let excerpt = crate::engine::obs_log_excerpt(&logs);
+                    let text = if excerpt.is_empty() {
+                        msg.to_string()
+                    } else {
+                        format!("{msg}\n\nOBS log:\n{excerpt}")
+                    };
+                    if crate::platform::copy_text_to_clipboard(&text).is_err() {
+                        ui.ctx().copy_text(text);
+                    }
+                }
+                if text_button(ui, Some(Icon::Folder), "Open log folder", true).clicked() {
+                    let _ = std::fs::create_dir_all(&logs);
+                    let _ = opener::open(&logs);
+                }
+            });
             ui.add_space(10.0);
-            ui.label(muted("Check your internet connection (needed once to fetch OBS) and restart the app."));
+            if gpu {
+                ui.label(muted("OBS couldn't use your graphics card, even after trying the second one and safe video settings. Restart your PC, then update or reinstall your graphics driver. If your laptop has a GPU mode switch (MUX / Advanced Optimus), try the other mode."));
+            } else {
+                ui.label(muted("Check your internet connection (needed once to fetch OBS) and restart the app."));
+            }
         });
     });
 }
@@ -261,8 +320,8 @@ fn nav(app: &mut RewindApp, ui: &mut egui::Ui) {
         ui.add_space(6.0);
         let active = app.buffer_active();
         egui::Frame::new()
-            .fill(pal().card)
-            .stroke(Stroke::new(1.0, pal().stroke))
+            .fill(glass::thin(pal().deep, 0.35))
+            .stroke(Stroke::new(1.0, glass::thin(pal().stroke, 0.4)))
             .corner_radius(CornerRadius::same(12))
             .inner_margin(Margin::symmetric(12, 10))
             .show(ui, |ui| {
@@ -323,7 +382,9 @@ fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool) -> egui:
             pal().accent.gamma_multiply(0.55),
         );
     }
-    if sel > 0.0 {
+    if sel > 0.0 && glass::on() {
+        glass::selection(ui, rect, 14.0, sel);
+    } else if sel > 0.0 {
         ui.painter().rect_filled(
             rect,
             CornerRadius::same(11),
@@ -422,19 +483,26 @@ fn replay_page(app: &mut RewindApp, ui: &mut egui::Ui, ctx: &egui::Context) {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| app.cfg.codec.short_label().to_string());
 
-    egui::Frame::new()
-        .fill(if active { pal().hero_on } else { pal().card })
-        .stroke(Stroke::new(
-            1.0,
-            if active {
-                pal().accent_dim
-            } else {
-                pal().stroke
-            },
-        ))
-        .corner_radius(CornerRadius::same(20))
-        .inner_margin(Margin::same(26))
-        .show(ui, |ui| {
+    glass::framed(
+        ui,
+        egui::Frame::new()
+            .fill(if active { pal().hero_on } else { pal().card })
+            .stroke(Stroke::new(
+                1.0,
+                if active {
+                    pal().accent_dim
+                } else {
+                    pal().stroke
+                },
+            ))
+            .corner_radius(CornerRadius::same(20))
+            .inner_margin(Margin::same(26)),
+        if active {
+            glass::Kind::Tinted(pal().hero_on)
+        } else {
+            glass::Kind::Card
+        },
+        |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_top(|ui| {
                 let (big, small) = if active {
@@ -495,7 +563,8 @@ fn replay_page(app: &mut RewindApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                     });
                 });
             });
-        });
+        },
+    );
 
     ui.add_space(4.0);
     let ram = estimate::buffer_ram_mb(app.cfg.bitrate_kbps, app.cfg.audio.bitrate_kbps, secs);
@@ -531,12 +600,15 @@ fn replay_page(app: &mut RewindApp, ui: &mut egui::Ui, ctx: &egui::Context) {
     // have a copy button so they can be pasted into a bug report.
     let mut copy: Option<String> = None;
     for w in &app.hotkey_errors {
-        egui::Frame::new()
-            .fill(pal().warn_bg)
-            .stroke(Stroke::new(1.0, pal().warn.gamma_multiply(0.7)))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::same(12))
-            .show(ui, |ui| {
+        glass::framed(
+            ui,
+            egui::Frame::new()
+                .fill(pal().warn_bg)
+                .stroke(Stroke::new(1.0, pal().warn.gamma_multiply(0.7)))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::same(12)),
+            glass::Kind::Tinted(pal().warn_bg),
+            |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("⚠  {}", super::i18n::tp(w))).color(pal().warn));
@@ -546,16 +618,20 @@ fn replay_page(app: &mut RewindApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                         }
                     });
                 });
-            });
+            },
+        );
     }
     if let Some(engine) = &app.engine {
         for note in &engine.notes {
-            egui::Frame::new()
-                .fill(pal().accent_bg)
-                .stroke(Stroke::new(1.0, pal().accent_dim))
-                .corner_radius(CornerRadius::same(12))
-                .inner_margin(Margin::same(12))
-                .show(ui, |ui| {
+            glass::framed(
+                ui,
+                egui::Frame::new()
+                    .fill(pal().accent_bg)
+                    .stroke(Stroke::new(1.0, pal().accent_dim))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(12)),
+                glass::Kind::Tinted(pal().accent_bg),
+                |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.add(
@@ -570,7 +646,8 @@ fn replay_page(app: &mut RewindApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                             }
                         });
                     });
-                });
+                },
+            );
         }
     }
     if let Some(text) = copy {
@@ -582,6 +659,8 @@ fn replay_page(app: &mut RewindApp, ui: &mut egui::Ui, ctx: &egui::Context) {
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
+                    // Leave the button its room; the text used to run underneath it.
+                    ui.set_max_width((ui.available_width() - 220.0).max(200.0));
                     ui.label(bold("Recording on the CPU"));
                     ui.label(muted("That is normal on laptops without a hardware video encoder, and the clips still look good. If recording feels heavy, the Low-end preset keeps it light."));
                 });
@@ -631,11 +710,10 @@ fn replay_page(app: &mut RewindApp, ui: &mut egui::Ui, ctx: &egui::Context) {
     let mut any_preview = false;
     for i in 0..app.clip_rows.len().min(3) {
         let reveal = app.row_reveal(i);
-        let row = &app.clip_rows[i];
         let (a, previewing) = clip_row(
             ui,
-            &row.clip,
-            &row.meta,
+            &app.clips[i],
+            &app.clip_rows[i].meta,
             &mut app.thumbs,
             &mut app.previews,
             opts,
@@ -650,7 +728,7 @@ fn replay_page(app: &mut RewindApp, ui: &mut egui::Ui, ctx: &egui::Context) {
         app.previews.unhover();
     }
     if let Some((i, a)) = action {
-        let clip = app.clip_rows[i].clip.clone();
+        let clip = app.clips[i].clone();
         apply_clip_action(app, a, &clip);
     }
 }
@@ -711,24 +789,11 @@ fn apply_clip_action(app: &mut RewindApp, action: ClipAction, clip: &Clip) {
     }
 }
 
-/// Delete a clip (Recycle Bin, or for good when "Delete permanently" is on) and refresh
-/// the list. Uses the applied config, not the draft, so an unapplied toggle never decides
-/// whether a file is recoverable.
+/// Delete a clip (Recycle Bin, or for good when "Delete permanently" is on); the list
+/// refreshes when it's done. Uses the applied config, not the draft, so an unapplied toggle
+/// never decides whether a file is recoverable.
 fn delete_clip_now(app: &mut RewindApp, clip: &Clip) {
-    let result = if app.cfg.delete_permanently {
-        std::fs::remove_file(&clip.path).map_err(|e| e.to_string())
-    } else {
-        trash::delete(&clip.path).map_err(|e| e.to_string())
-    };
-    if result.is_ok() {
-        app.favorite_moved(&clip.path, None);
-    }
-    match result {
-        Ok(()) if app.cfg.delete_permanently => app.notify(t("Clip deleted"), false),
-        Ok(()) => app.notify(t("Moved to Recycle Bin"), false),
-        Err(e) => app.notify(tf("Couldn't delete: {e}", &[("e", &e)]), true),
-    }
-    app.refresh_clips(true);
+    app.delete_clip(clip);
 }
 
 /// How clip rows are drawn; the same for every row on a page.
@@ -771,12 +836,15 @@ fn clip_row(
     if reveal < 1.0 {
         ui.multiply_opacity(reveal.max(0.0));
     }
-    let resp = egui::Frame::new()
-        .fill(pal().card)
-        .stroke(Stroke::new(1.0, pal().stroke))
-        .corner_radius(CornerRadius::same(14))
-        .inner_margin(Margin::symmetric(14, 10))
-        .show(ui, |ui| {
+    let resp = glass::framed(
+        ui,
+        egui::Frame::new()
+            .fill(pal().card)
+            .stroke(Stroke::new(1.0, pal().stroke))
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin::symmetric(14, 10)),
+        glass::Kind::Card,
+        |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let size = if want_thumb {
@@ -909,8 +977,9 @@ fn clip_row(
                     }
                 });
             });
-        })
-        .response;
+        },
+    )
+    .response;
     if reveal < 1.0 {
         ui.set_opacity(prev_opacity);
     }
@@ -986,11 +1055,7 @@ fn clips_page(app: &mut RewindApp, ui: &mut egui::Ui) {
                 let before = app.cfg.clip_zoom;
                 let mut zoom = before;
                 let zr = ui
-                    .add(
-                        egui::Slider::new(&mut zoom, 0.75..=2.5)
-                            .show_value(false)
-                            .trailing_fill(true),
-                    )
+                    .add(Slider::new(&mut zoom, 0.75..=2.5).show_value(false))
                     .on_hover_text(t("Thumbnail size (Ctrl + mouse wheel)"));
                 ui.label(muted("Size"));
                 let wheel = ui.input(|i| {
@@ -1095,16 +1160,14 @@ fn clips_page(app: &mut RewindApp, ui: &mut egui::Ui) {
                     break;
                 };
                 let reveal = row_reveal_at(shown, pos, animate);
-                let row = &app.clip_rows[i];
-                let key = rewind_core::library::relative_key(&app.cfg.output_dir, &row.clip.path);
-                let fav = app.cfg.favorites.iter().any(|f| *f == key);
-                let sharing = app.sharing.as_deref() == Some(row.clip.name.as_str());
+                let (clip, row) = (&app.clips[i], &app.clip_rows[i]);
+                let sharing = app.sharing.as_deref() == Some(clip.name.as_str());
                 let (a, previewing) = clip_card(
                     ui,
                     card_w,
-                    &row.clip,
+                    clip,
                     &row.meta,
-                    fav,
+                    row.favorite,
                     sharing,
                     &mut app.thumbs,
                     &mut app.previews,
@@ -1125,7 +1188,7 @@ fn clips_page(app: &mut RewindApp, ui: &mut egui::Ui) {
         app.previews.unhover();
     }
     if let Some((i, a)) = action {
-        let clip = app.clip_rows[i].clip.clone();
+        let clip = app.clips[i].clone();
         apply_clip_action(app, a, &clip);
     }
 }
@@ -1159,12 +1222,15 @@ fn clip_card(
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
                 ui.set_width(width);
-                egui::Frame::new()
-                    .fill(pal().card)
-                    .stroke(Stroke::new(1.0, pal().stroke))
-                    .corner_radius(CornerRadius::same(14))
-                    .inner_margin(Margin::same(10))
-                    .show(ui, |ui| {
+                glass::framed(
+                    ui,
+                    egui::Frame::new()
+                        .fill(pal().card)
+                        .stroke(Stroke::new(1.0, pal().stroke))
+                        .corner_radius(CornerRadius::same(14))
+                        .inner_margin(Margin::same(10)),
+                    glass::Kind::Card,
+                    |ui| {
                         ui.set_width(inner);
                         ui.set_max_width(inner);
                         ui.spacing_mut().item_spacing.y = 6.0;
@@ -1420,8 +1486,9 @@ fn clip_card(
                                 });
                             });
                         });
-                    })
-                    .response
+                    },
+                )
+                .response
             },
         )
         .inner;
@@ -1762,11 +1829,7 @@ fn settings_page(app: &mut RewindApp, ui: &mut egui::Ui, _ctx: &egui::Context) {
                     d.bitrate_kbps = estimate::suggested_bitrate_kbps(h, d.fps);
                 }
                 let mut mbps = d.bitrate_kbps as f32 / 1000.0;
-                ui.add(
-                    egui::Slider::new(&mut mbps, 2.0..=100.0)
-                        .suffix(" Mbps")
-                        .trailing_fill(true),
-                );
+                ui.add(Slider::new(&mut mbps, 2.0..=100.0).suffix(" Mbps"));
                 d.bitrate_kbps = (mbps * 1000.0) as u32;
             },
         );
@@ -1789,9 +1852,7 @@ fn settings_page(app: &mut RewindApp, ui: &mut egui::Ui, _ctx: &egui::Context) {
                 let mut pct = app.draft.audio.desktop_volume * 100.0;
                 ui.add_enabled(
                     app.draft.audio.desktop_enabled,
-                    egui::Slider::new(&mut pct, 0.0..=200.0)
-                        .suffix("%")
-                        .trailing_fill(true),
+                    Slider::new(&mut pct, 0.0..=200.0).suffix("%"),
                 );
                 app.draft.audio.desktop_volume = pct / 100.0;
             },
@@ -1820,9 +1881,7 @@ fn settings_page(app: &mut RewindApp, ui: &mut egui::Ui, _ctx: &egui::Context) {
                 let mut pct = app.draft.audio.mic_volume * 100.0;
                 ui.add_enabled(
                     app.draft.audio.mic_enabled,
-                    egui::Slider::new(&mut pct, 0.0..=400.0)
-                        .suffix("%")
-                        .trailing_fill(true),
+                    Slider::new(&mut pct, 0.0..=400.0).suffix("%"),
                 );
                 app.draft.audio.mic_volume = pct / 100.0;
             },
@@ -1834,11 +1893,7 @@ fn settings_page(app: &mut RewindApp, ui: &mut egui::Ui, _ctx: &egui::Context) {
             if text_button(ui, None, "Refresh devices", true).clicked() {
                 app.refresh_audio_devices();
             }
-            ui.add(
-                egui::Slider::new(&mut app.draft.audio.bitrate_kbps, 96..=320)
-                    .suffix(" kbps")
-                    .trailing_fill(true),
-            );
+            ui.add(Slider::new(&mut app.draft.audio.bitrate_kbps, 96..=320).suffix(" kbps"));
         });
     });
 
@@ -1859,18 +1914,16 @@ fn settings_page(app: &mut RewindApp, ui: &mut egui::Ui, _ctx: &egui::Context) {
         };
         setting_row(ui, "Replay length", &hint, false, |ui| {
             ui.add(
-                egui::Slider::new(&mut app.draft.buffer_secs, 10..=600)
+                Slider::new(&mut app.draft.buffer_secs, 10..=600)
                     .suffix(" s")
-                    .logarithmic(true)
-                    .trailing_fill(true),
+                    .logarithmic(true),
             );
         });
         setting_row(ui, "Memory limit", "", false, |ui| {
             ui.add(
-                egui::Slider::new(&mut app.draft.buffer_max_mb, 256..=8192)
+                Slider::new(&mut app.draft.buffer_max_mb, 256..=8192)
                     .suffix(" MB")
-                    .logarithmic(true)
-                    .trailing_fill(true),
+                    .logarithmic(true),
             );
         });
         setting_row(ui, "File format", "", false, |ui| {
@@ -1915,7 +1968,7 @@ fn settings_page(app: &mut RewindApp, ui: &mut egui::Ui, _ctx: &egui::Context) {
             |ui| {
                 let off = t("Off").to_string();
                 ui.add(
-                    egui::Slider::new(&mut app.draft.storage_limit_gb, 0..=500)
+                    Slider::new(&mut app.draft.storage_limit_gb, 0..=500)
                         .custom_formatter(move |v, _| {
                             if v < 0.5 {
                                 off.clone()
@@ -1923,7 +1976,7 @@ fn settings_page(app: &mut RewindApp, ui: &mut egui::Ui, _ctx: &egui::Context) {
                                 format!("{v:.0} GB")
                             }
                         })
-                        .trailing_fill(true),
+                        ,
                 );
             },
         );
@@ -1964,11 +2017,7 @@ fn settings_page(app: &mut RewindApp, ui: &mut egui::Ui, _ctx: &egui::Context) {
             segmented(ui, &mut d.overlay_corner, &items);
         });
         setting_row(ui, "Duration", "", false, |ui| {
-            ui.add(
-                egui::Slider::new(&mut d.overlay_secs, 1..=10)
-                    .suffix(" s")
-                    .trailing_fill(true),
-            );
+            ui.add(Slider::new(&mut d.overlay_secs, 1..=10).suffix(" s"));
         });
         let mut preview = false;
         setting_row(
@@ -2000,7 +2049,7 @@ fn settings_page(app: &mut RewindApp, ui: &mut egui::Ui, _ctx: &egui::Context) {
                     .width(220.0)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut d.clip_sound, String::new(), t("Rewind chime"));
-                        for name in &sounds {
+                        for name in sounds.iter() {
                             ui.selectable_value(&mut d.clip_sound, name.clone(), name.as_str());
                         }
                     });
@@ -2099,6 +2148,7 @@ fn about_page(app: &mut RewindApp, ui: &mut egui::Ui) {
     card(ui, |ui| {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
+                ui.set_max_width((ui.available_width() - 200.0).max(200.0));
                 ui.label(bold("Something not working?"));
                 ui.label(muted("Copies version, settings, encoder, voice status and recent errors (no clips, no personal files) so you can paste them into a bug report."));
             });
@@ -2254,61 +2304,64 @@ fn trim_window(app: &mut RewindApp, ctx: &egui::Context) {
     let mut open = true;
     let mut run = false;
     let mut cancel = false;
-    egui::Window::new(t("Trim clip"))
+    let dialog = egui::Window::new(t("Trim clip"))
         .open(&mut open)
         .collapsible(false)
-        .resizable(false)
-        .show(ctx, |ui| {
-            ui.set_width(340.0);
-            ui.label(bold(&state.clip.name));
-            ui.label(muted(
-                "Lossless cut with no re-encoding, so the start snaps to the nearest keyframe.",
-            ));
-            ui.add_space(4.0);
-            ui.radio_value(
-                &mut state.mode,
-                TrimMode::LastSeconds,
-                t("Keep only the last…"),
+        .resizable(false);
+    let shown = glass::window(ctx, dialog).show(ctx, |ui| {
+        ui.set_width(340.0);
+        ui.label(bold(&state.clip.name));
+        ui.label(muted(
+            "Lossless cut with no re-encoding, so the start snaps to the nearest keyframe.",
+        ));
+        ui.add_space(4.0);
+        ui.radio_value(
+            &mut state.mode,
+            TrimMode::LastSeconds,
+            t("Keep only the last…"),
+        );
+        ui.add_enabled_ui(state.mode == TrimMode::LastSeconds, |ui| {
+            ui.add(
+                egui::DragValue::new(&mut state.last_secs)
+                    .range(1.0..=3600.0)
+                    .suffix(" s"),
             );
-            ui.add_enabled_ui(state.mode == TrimMode::LastSeconds, |ui| {
+        });
+        ui.radio_value(&mut state.mode, TrimMode::Range, t("Keep from … to …"));
+        ui.add_enabled_ui(state.mode == TrimMode::Range, |ui| {
+            ui.horizontal(|ui| {
                 ui.add(
-                    egui::DragValue::new(&mut state.last_secs)
-                        .range(1.0..=3600.0)
+                    egui::DragValue::new(&mut state.start)
+                        .range(0.0..=36000.0)
+                        .suffix(" s"),
+                );
+                ui.label(t("to"));
+                ui.add(
+                    egui::DragValue::new(&mut state.end)
+                        .range(0.0..=36000.0)
                         .suffix(" s"),
                 );
             });
-            ui.radio_value(&mut state.mode, TrimMode::Range, t("Keep from … to …"));
-            ui.add_enabled_ui(state.mode == TrimMode::Range, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::DragValue::new(&mut state.start)
-                            .range(0.0..=36000.0)
-                            .suffix(" s"),
-                    );
-                    ui.label(t("to"));
-                    ui.add(
-                        egui::DragValue::new(&mut state.end)
-                            .range(0.0..=36000.0)
-                            .suffix(" s"),
-                    );
-                });
-            });
-            ui.label(muted("A new file is saved next to the original."));
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if state.running {
-                    ui.add(egui::Spinner::new());
-                    ui.label(t("Trimming…"));
-                } else {
-                    if accent_pill(ui, "Trim", true).clicked() {
-                        run = true;
-                    }
-                    if text_button(ui, None, "Cancel", true).clicked() {
-                        cancel = true;
-                    }
-                }
-            });
         });
+        ui.label(muted("A new file is saved next to the original."));
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if state.running {
+                ui.add(egui::Spinner::new());
+                ui.label(t("Trimming…"));
+            } else {
+                if accent_pill(ui, "Trim", true).clicked() {
+                    run = true;
+                }
+                if text_button(ui, None, "Cancel", true).clicked() {
+                    cancel = true;
+                }
+            }
+        });
+    });
+    if let Some(shown) = &shown {
+        glass::behind_window(ctx, &shown.response);
+    }
     if run {
         app.run_trim(ctx);
     }
@@ -2329,52 +2382,57 @@ fn rename_window(app: &mut RewindApp, ctx: &egui::Context) {
     let mut run = false;
     let mut cancel = false;
 
-    egui::Window::new(t("Rename clip"))
+    let dialog = egui::Window::new(t("Rename clip"))
         .open(&mut open)
         .collapsible(false)
-        .resizable(false)
-        .show(ctx, |ui| {
-            ui.set_width(340.0);
-            ui.label(bold(&clip.name));
-            let ext = clip
-                .path
-                .extension()
-                .map(|e| e.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            ui.horizontal(|ui| {
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut stem)
-                        .desired_width(220.0)
-                        .margin(Margin::symmetric(10, 7))
-                        .hint_text(t("New name")),
-                );
-                if focus {
-                    resp.request_focus();
-                    focus = false;
-                }
-                if !ext.is_empty() {
-                    ui.label(muted(format!(".{ext}")));
-                }
-            });
-            if ui.input(|i| i.key_pressed(Key::Enter)) {
+        .resizable(false);
+    let shown = glass::window(ctx, dialog).show(ctx, |ui| {
+        ui.set_width(340.0);
+        ui.label(bold(&clip.name));
+        let ext = clip
+            .path
+            .extension()
+            .map(|e| e.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        ui.horizontal(|ui| {
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut stem)
+                    .desired_width(220.0)
+                    .margin(Margin::symmetric(10, 7))
+                    .hint_text(t("New name")),
+            );
+            if focus {
+                resp.request_focus();
+                focus = false;
+            }
+            if !ext.is_empty() {
+                ui.label(muted(format!(".{ext}")));
+            }
+        });
+        if ui.input(|i| i.key_pressed(Key::Enter)) {
+            run = true;
+        }
+        if let Some(e) = &error {
+            ui.label(RichText::new(t(e)).color(pal().danger).size(13.0));
+        }
+        ui.label(muted("The file keeps its folder and format."));
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if accent_pill(ui, "Rename", true).clicked() {
                 run = true;
             }
-            if let Some(e) = &error {
-                ui.label(RichText::new(t(e)).color(pal().danger).size(13.0));
+            if text_button(ui, None, "Cancel", true).clicked() {
+                cancel = true;
             }
-            ui.label(muted("The file keeps its folder and format."));
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if accent_pill(ui, "Rename", true).clicked() {
-                    run = true;
-                }
-                if text_button(ui, None, "Cancel", true).clicked() {
-                    cancel = true;
-                }
-            });
         });
+    });
+    if let Some(shown) = &shown {
+        glass::behind_window(ctx, &shown.response);
+    }
 
     if run {
+        // Rewind's preview worker may be reading the clip; let it go first.
+        app.previews.release(&clip.path);
         match rename_clip(&clip, &stem) {
             Ok(new_path) => {
                 app.favorite_moved(&clip.path, Some(new_path.as_path()));
@@ -2442,7 +2500,25 @@ fn rename_clip(clip: &Clip, input: &str) -> Result<std::path::PathBuf, String> {
     } else {
         candidate
     };
-    fs::rename(&clip.path, &target).map_err(|e| format!("Couldn't rename: {e}"))?;
+    // A just-saved clip can be held open for a moment (thumbnail, preview): retry briefly.
+    let mut result = fs::rename(&clip.path, &target);
+    for _ in 0..8 {
+        match &result {
+            Err(e) if super::file_in_use(&e.to_string()) => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                result = fs::rename(&clip.path, &target);
+            }
+            _ => break,
+        }
+    }
+    result.map_err(|e| {
+        if super::file_in_use(&e.to_string()) {
+            "Couldn't rename: the clip is open in another program. Close it and try again."
+                .to_string()
+        } else {
+            format!("Couldn't rename: {e}")
+        }
+    })?;
     Ok(target)
 }
 
@@ -2454,32 +2530,35 @@ fn delete_window(app: &mut RewindApp, ctx: &egui::Context) {
     let mut keep_open = true;
     let mut keep_it = false;
     let mut delete = false;
-    egui::Window::new(t("Delete clip?"))
+    let dialog = egui::Window::new(t("Delete clip?"))
         .collapsible(false)
         .resizable(false)
-        .open(&mut keep_open)
-        .show(ctx, |ui| {
-            ui.set_width(320.0);
-            ui.label(bold(&clip.name));
-            if permanent {
-                ui.label(
-                    RichText::new(t("It will be deleted permanently. This can't be undone."))
-                        .color(pal().danger)
-                        .size(13.0),
-                );
-            } else {
-                ui.label(muted("It will be moved to the Recycle Bin."));
+        .open(&mut keep_open);
+    let shown = glass::window(ctx, dialog).show(ctx, |ui| {
+        ui.set_width(320.0);
+        ui.label(bold(&clip.name));
+        if permanent {
+            ui.label(
+                RichText::new(t("It will be deleted permanently. This can't be undone."))
+                    .color(pal().danger)
+                    .size(13.0),
+            );
+        } else {
+            ui.label(muted("It will be moved to the Recycle Bin."));
+        }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if danger_pill(ui, "Delete").clicked() {
+                delete = true;
             }
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if danger_pill(ui, "Delete").clicked() {
-                    delete = true;
-                }
-                if text_button(ui, None, "Keep it", true).clicked() {
-                    keep_it = true;
-                }
-            });
+            if text_button(ui, None, "Keep it", true).clicked() {
+                keep_it = true;
+            }
         });
+    });
+    if let Some(shown) = &shown {
+        glass::behind_window(ctx, &shown.response);
+    }
     if delete {
         delete_clip_now(app, &clip);
         app.confirm_delete = None;
@@ -2507,23 +2586,30 @@ fn toast_inner(app: &RewindApp, ctx: &egui::Context, copy: &mut Option<String>) 
         .anchor(egui::Align2::RIGHT_BOTTOM, [-24.0, -24.0 + slide])
         .show(ctx, |ui| {
             ui.set_opacity(alpha);
-            egui::Frame::new()
-                .fill(if t.is_error {
+            glass::framed(
+                ui,
+                egui::Frame::new()
+                    .fill(if t.is_error {
+                        pal().danger_bg
+                    } else {
+                        pal().accent_bg
+                    })
+                    .stroke(Stroke::new(
+                        1.0,
+                        if t.is_error {
+                            pal().danger
+                        } else {
+                            pal().accent_dim
+                        },
+                    ))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::symmetric(16, 12)),
+                glass::Kind::Floating(if t.is_error {
                     pal().danger_bg
                 } else {
                     pal().accent_bg
-                })
-                .stroke(Stroke::new(
-                    1.0,
-                    if t.is_error {
-                        pal().danger
-                    } else {
-                        pal().accent_dim
-                    },
-                ))
-                .corner_radius(CornerRadius::same(12))
-                .inner_margin(Margin::symmetric(16, 12))
-                .show(ui, |ui| {
+                }),
+                |ui| {
                     ui.set_max_width(460.0);
                     ui.horizontal(|ui| {
                         let col = if t.is_error {
@@ -2551,7 +2637,8 @@ fn toast_inner(app: &RewindApp, ctx: &egui::Context, copy: &mut Option<String>) 
                             *copy = Some(t.text.clone());
                         }
                     });
-                });
+                },
+            );
         });
 }
 
@@ -2571,17 +2658,26 @@ fn preset_card(ui: &mut egui::Ui, title: &str, blurb: &str, note: Option<&str>) 
     let anim = ui
         .ctx()
         .animate_bool_with_time(resp.id, resp.hovered(), anim_time(0.16));
-    ui.painter().rect_filled(
-        rect,
-        CornerRadius::same(14),
-        pal().card.lerp_to_gamma(pal().card_hi, anim),
-    );
-    ui.painter().rect_stroke(
-        rect,
-        CornerRadius::same(14),
-        Stroke::new(1.0, pal().stroke.lerp_to_gamma(pal().accent, 0.6 * anim)),
-        egui::StrokeKind::Inside,
-    );
+    if glass::on() {
+        glass::paint(ui, rect, 18.0, glass::Kind::Card);
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(18),
+            pal().accent.gamma_multiply(0.10 * anim),
+        );
+    } else {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(14),
+            pal().card.lerp_to_gamma(pal().card_hi, anim),
+        );
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(14),
+            Stroke::new(1.0, pal().stroke.lerp_to_gamma(pal().accent, 0.6 * anim)),
+            egui::StrokeKind::Inside,
+        );
+    }
     let title_rect = ui.painter().text(
         pos2(rect.left() + 16.0, rect.top() + 18.0),
         egui::Align2::LEFT_CENTER,
@@ -2673,12 +2769,15 @@ fn addons_page(app: &mut RewindApp, ui: &mut egui::Ui) {
             });
         }
         IndexState::Failed(e) => {
-            egui::Frame::new()
-                .fill(pal().warn_bg)
-                .stroke(Stroke::new(1.0, pal().warn.gamma_multiply(0.7)))
-                .corner_radius(CornerRadius::same(12))
-                .inner_margin(Margin::same(12))
-                .show(ui, |ui| {
+            glass::framed(
+                ui,
+                egui::Frame::new()
+                    .fill(pal().warn_bg)
+                    .stroke(Stroke::new(1.0, pal().warn.gamma_multiply(0.7)))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(12)),
+                glass::Kind::Tinted(pal().warn_bg),
+                |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.label(
@@ -2691,7 +2790,8 @@ fn addons_page(app: &mut RewindApp, ui: &mut egui::Ui) {
                             }
                         });
                     });
-                });
+                },
+            );
         }
         IndexState::Idle => app.packs.request_index(),
         IndexState::Ready => {}
@@ -2727,7 +2827,7 @@ fn addons_page(app: &mut RewindApp, ui: &mut egui::Ui) {
             },
         );
         let lang = app.draft.voice.language.clone();
-        let voices = index.as_ref().map(|i| i.voice.clone()).unwrap_or_default();
+        let voices = index.as_ref().map(|i| &i.voice[..]).unwrap_or_default();
         setting_row(
             ui,
             "Language",
@@ -2764,7 +2864,7 @@ fn addons_page(app: &mut RewindApp, ui: &mut egui::Ui) {
                     .width(190.0)
                     .selected_text(current)
                     .show_ui(ui, |ui| {
-                        for v in &voices {
+                        for v in voices {
                             ui.selectable_value(
                                 &mut app.draft.voice.language,
                                 v.id.clone(),
@@ -2860,7 +2960,7 @@ fn addons_page(app: &mut RewindApp, ui: &mut egui::Ui) {
                         String::new(),
                         t("Same as recording"),
                     );
-                    for d in &devices {
+                    for d in devices.iter() {
                         ui.selectable_value(&mut app.draft.voice.mic, d.id.clone(), d.display());
                     }
                 });
@@ -2893,11 +2993,7 @@ fn addons_page(app: &mut RewindApp, ui: &mut egui::Ui) {
             "Higher picks up quieter speech but wakes more often.",
             false,
             |ui| {
-                ui.add(
-                    egui::Slider::new(&mut app.draft.voice.sensitivity, 0.0..=1.0)
-                        .show_value(false)
-                        .trailing_fill(true),
-                );
+                ui.add(Slider::new(&mut app.draft.voice.sensitivity, 0.0..=1.0).show_value(false));
             },
         );
         setting_row(
@@ -3093,7 +3189,7 @@ fn addons_page(app: &mut RewindApp, ui: &mut egui::Ui) {
             }
         });
         let mut remove: Option<String> = None;
-        for name in &sounds {
+        for name in sounds.iter() {
             let active = app.cfg.clip_sound == *name;
             setting_row(
                 ui,
@@ -3178,6 +3274,69 @@ fn addons_page(app: &mut RewindApp, ui: &mut egui::Ui) {
         }
     });
 
+    section_title(ui, "LIQUID GLASS");
+    card(ui, |ui| {
+        let installed = app.packs.glass.clone();
+        let offered = index.as_ref().and_then(|i| i.glass.clone());
+        let failed = glass::failure();
+        let hint = match (&installed, &offered) {
+            _ if failed.is_some() => {
+                "This PC's graphics driver can't draw it, so Rewind keeps the normal look."
+                    .to_string()
+            }
+            (Some(_), _) if app.draft.low_power_ui => {
+                "Off while the low-power interface is on.".to_string()
+            }
+            (None, None) => "Not available from this release.".to_string(),
+            _ => tf(
+                "Cards, buttons and switches become glass that bends and blurs what is behind them. Works with every theme. Based on rust-glass by {author}.",
+                &[(
+                    "author",
+                    installed
+                        .as_ref()
+                        .map(|g| g.author.as_str())
+                        .or(offered.as_ref().map(|g| g.author.as_str()))
+                        .unwrap_or_default(),
+                )],
+            ),
+        };
+        let has = installed.is_some();
+        setting_row(ui, "Liquid Glass", &hint, !has, |ui| {
+            if has {
+                ui.add_enabled_ui(failed.is_none() && !app.draft.low_power_ui, |ui| {
+                    toggle(ui, &mut app.draft.glass);
+                });
+            }
+            pack_controls(
+                app,
+                ui,
+                crate::packs::KEY_GLASS,
+                has,
+                offered.is_some(),
+                |a| a.packs.install_glass(),
+                |a| {
+                    a.packs.remove_glass();
+                    a.draft.glass = false;
+                },
+            );
+        });
+        if has {
+            setting_row(
+                ui,
+                "Transparency",
+                "From clear to tinted. Text always stays readable.",
+                true,
+                |ui| {
+                    ui.add_enabled_ui(glass::on(), |ui| {
+                        ui.label(muted("Tinted"));
+                        ui.add(Slider::new(&mut app.draft.glass_tint, 0.0..=1.0).show_value(false));
+                        ui.label(muted("Clear"));
+                    });
+                },
+            );
+        }
+    });
+
     section_title(ui, "TOGGLE EFFECTS");
     card(ui, |ui| {
         let installed = app.packs.effects.clone();
@@ -3187,7 +3346,6 @@ fn addons_page(app: &mut RewindApp, ui: &mut egui::Ui) {
                 i.effects
                     .iter()
                     .filter(|e| !installed.iter().any(|x| x.id == e.id))
-                    .cloned()
                     .collect()
             })
             .unwrap_or_default();
@@ -3230,7 +3388,6 @@ fn addons_page(app: &mut RewindApp, ui: &mut egui::Ui) {
                 tf("by {author}", &[("author", &p.author)])
             };
             let key = format!("effects-{}", p.id);
-            let p2 = p.clone();
             setting_row(
                 ui,
                 effects_pack_name(&p.name),
@@ -3243,7 +3400,7 @@ fn addons_page(app: &mut RewindApp, ui: &mut egui::Ui) {
                         &key,
                         false,
                         true,
-                        move |a| a.packs.install_effects(&p2),
+                        |a| a.packs.install_effects(p),
                         |_| {},
                     );
                 },
@@ -3256,12 +3413,15 @@ fn addons_page(app: &mut RewindApp, ui: &mut egui::Ui) {
     // While a theme is previewed it's on screen but not installed; it goes away when you
     // leave this page or press End preview.
     if let Some((t, _)) = app.packs.preview.clone() {
-        egui::Frame::new()
-            .fill(pal().accent_bg)
-            .stroke(Stroke::new(1.0, pal().accent_dim))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::same(12))
-            .show(ui, |ui| {
+        glass::framed(
+            ui,
+            egui::Frame::new()
+                .fill(pal().accent_bg)
+                .stroke(Stroke::new(1.0, pal().accent_dim))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::same(12)),
+            glass::Kind::Tinted(pal().accent_bg),
+            |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
@@ -3279,7 +3439,8 @@ fn addons_page(app: &mut RewindApp, ui: &mut egui::Ui) {
                         }
                     });
                 });
-            });
+            },
+        );
         ui.add_space(6.0);
     }
     card(ui, |ui| {
@@ -3303,7 +3464,7 @@ fn addons_page(app: &mut RewindApp, ui: &mut egui::Ui) {
             });
         });
         let installed = app.packs.themes.clone();
-        for t in &installed {
+        for t in installed.iter() {
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 let a = t.palette.accent;
@@ -3339,7 +3500,6 @@ fn addons_page(app: &mut RewindApp, ui: &mut egui::Ui) {
                 i.theme
                     .iter()
                     .filter(|t| !installed.iter().any(|x| x.id == t.id))
-                    .cloned()
                     .collect()
             })
             .unwrap_or_default();
@@ -3369,7 +3529,7 @@ fn addons_page(app: &mut RewindApp, ui: &mut egui::Ui) {
                         &key,
                         false,
                         true,
-                        |a| a.packs.install_theme(&t),
+                        |a| a.packs.install_theme(t),
                         |_| {},
                     );
                     // Try it on without installing anything.
@@ -3390,7 +3550,7 @@ fn addons_page(app: &mut RewindApp, ui: &mut egui::Ui) {
                     } else if !app.packs.jobs.contains_key(&key)
                         && text_button(ui, None, "Preview", true).clicked()
                     {
-                        app.packs.preview_theme(&t);
+                        app.packs.preview_theme(t);
                     }
                 });
             });

@@ -6,7 +6,8 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// How many custom sounds are kept when the limit is on (Add-ons → Custom sounds).
 pub const LIMIT: usize = 5;
@@ -20,8 +21,31 @@ fn is_sound(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// [`scan`], read from disk at most once a second: the pages that show it ask on every frame.
+pub fn list(dir: &Path) -> Arc<[String]> {
+    let mut known = KNOWN.lock().unwrap_or_else(|p| p.into_inner());
+    match &*known {
+        Some((of, at, names)) if of == dir && at.elapsed() < Duration::from_secs(1) => {
+            names.clone()
+        }
+        _ => {
+            let names: Arc<[String]> = scan(dir).into();
+            *known = Some((dir.to_path_buf(), Instant::now(), names.clone()));
+            names
+        }
+    }
+}
+
+type Known = (PathBuf, Instant, Arc<[String]>);
+static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+
+/// The folder changed: read it again next time.
+fn forget() {
+    *KNOWN.lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
 /// File names of the custom sounds in `dir`, sorted.
-pub fn list(dir: &Path) -> Vec<String> {
+fn scan(dir: &Path) -> Vec<String> {
     let mut out: Vec<String> = std::fs::read_dir(dir)
         .map(|rd| {
             rd.flatten()
@@ -53,7 +77,7 @@ pub fn import(dir: &Path, src: &Path, limit: Option<usize>) -> Result<String, St
         return Err("that file is over 10 MB; pick a short sound".into());
     }
     if let Some(limit) = limit {
-        if list(dir).len() >= limit {
+        if scan(dir).len() >= limit {
             return Err(format!(
                 "you already have {limit} sounds; remove one, or turn off the limit in Add-ons"
             ));
@@ -70,6 +94,7 @@ pub fn import(dir: &Path, src: &Path, limit: Option<usize>) -> Result<String, St
         .unwrap_or_else(|| "mp3".into());
     let dest = rewind_core::library::unique_path(dir, &stem, &ext);
     std::fs::copy(src, &dest).map_err(|e| format!("copying the sound: {e}"))?;
+    forget();
     Ok(dest
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -82,6 +107,7 @@ pub fn remove(dir: &Path, name: &str) {
         return;
     }
     let _ = std::fs::remove_file(dir.join(name));
+    forget();
 }
 
 /// Play the clip-saved sound: the chosen custom file if it exists, otherwise the built-in

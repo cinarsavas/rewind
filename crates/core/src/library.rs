@@ -1,5 +1,6 @@
 //! Clip library: list saved replays and format them for display.
 
+use std::cmp::Reverse;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -119,16 +120,16 @@ pub fn sort_clips(clips: &mut [Clip]) {
             entry.1 = c.modified;
         }
     }
-    clips.sort_by(|a, b| {
-        let (ka, ta) = family(a);
-        let (kb, tb) = family(b);
-        let pa = placed[&ka].1;
-        let pb = placed[&kb].1;
-        pb.cmp(&pa)
-            .then_with(|| ka.cmp(&kb))
-            .then_with(|| ta.cmp(&tb))
-            .then_with(|| b.modified.cmp(&a.modified))
-            .then_with(|| a.name.cmp(&b.name))
+    // Work each clip's place out once, not again for every comparison.
+    clips.sort_by_cached_key(|c| {
+        let (key, trimmed) = family(c);
+        (
+            Reverse(placed[&key].1),
+            key,
+            trimmed,
+            Reverse(c.modified),
+            c.name.clone(),
+        )
     });
 }
 

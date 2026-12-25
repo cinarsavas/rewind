@@ -463,6 +463,10 @@ pub struct Config {
     pub effects: EffectStyle,
     /// Minimal-power UI: no pulsing, slow refresh. Implied by the Low-end preset.
     pub low_power_ui: bool,
+    /// Draw the interface as Liquid Glass (needs the glass add-on). Off in low-power mode.
+    pub glass: bool,
+    /// 0 = clear glass, 1 = tinted.
+    pub glass_tint: f32,
     /// Show video thumbnails in the clip list (uses Windows' own thumbnail cache).
     pub thumbnails: bool,
     /// Thumbnail size on the Clips page, 0.75..=2.5.
@@ -528,6 +532,8 @@ impl Default for Config {
             extra_motion: true,
             effects: EffectStyle::None,
             low_power_ui: false,
+            glass: false,
+            glass_tint: crate::glass::DEFAULT_TINT,
             thumbnails: true,
             clip_zoom: 1.0,
             hover_preview: true,
@@ -573,6 +579,11 @@ impl Config {
         } else {
             1.0
         };
+        self.glass_tint = if self.glass_tint.is_finite() {
+            self.glass_tint.clamp(0.0, 1.0)
+        } else {
+            crate::glass::DEFAULT_TINT
+        };
         if self.voice.phrase.trim().is_empty() {
             self.voice.phrase = default_phrase(Lang::from_id(&self.voice.language)).into();
         }
@@ -611,6 +622,7 @@ impl Config {
                 self.extra_motion = false;
                 self.effects = EffectStyle::None;
                 self.low_power_ui = true;
+                self.glass = false;
                 self.thumbnails = false;
             }
             Preset::Balanced => {
@@ -670,6 +682,8 @@ impl Config {
         same.extra_motion = self.extra_motion;
         same.effects = self.effects;
         same.low_power_ui = self.low_power_ui;
+        same.glass = self.glass;
+        same.glass_tint = self.glass_tint;
         same.thumbnails = self.thumbnails;
         same.clip_zoom = self.clip_zoom;
         same.hover_preview = self.hover_preview;
@@ -686,9 +700,20 @@ impl Config {
         *self != same
     }
 
+    /// Where settings and add-ons live. `REWIND_CONFIG_DIR` moves them, so a development
+    /// build can run next to the installed Rewind without sharing anything with it.
     pub fn default_path() -> Option<PathBuf> {
+        if let Some(dir) = Self::dir_override() {
+            return Some(dir.join("config.toml"));
+        }
         directories::ProjectDirs::from("dev", "rewind", "Rewind")
             .map(|d| d.config_dir().join("config.toml"))
+    }
+
+    pub fn dir_override() -> Option<PathBuf> {
+        std::env::var_os("REWIND_CONFIG_DIR")
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
     }
 
     pub fn load_from(path: &Path) -> Config {
@@ -874,6 +899,7 @@ mod tests {
                 && low.effects == EffectStyle::None
                 && low.low_power_ui
                 && !low.thumbnails
+                && !low.glass
         );
         assert!(
             bal.animations
@@ -908,6 +934,8 @@ mod tests {
         next.animations = false;
         next.smooth_scroll = false;
         next.effects = EffectStyle::Creeper;
+        next.glass = true;
+        next.glass_tint = 0.9;
         next.voice.enabled = true;
         next.voice.phrase = "save it".into();
         assert!(!base.requires_engine_rebuild(&next));

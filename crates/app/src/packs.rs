@@ -1,14 +1,17 @@
 //! Optional add-ons: install, remove and discover voice packs and themes.
 //! Files live under `<config dir>/packs/`; nothing here is bundled in the installer.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use rewind_core::config::EffectStyle;
+use rewind_core::glass::{GlassFile, GlassMaterials};
 use rewind_core::packs::{index_url, EffectFile, EffectPack, PackIndex, ThemePack, VoicePack};
 use rewind_core::theme::{Palette, ThemeFile, ThemeLayout};
 
@@ -32,6 +35,7 @@ pub fn repo() -> String {
 
 pub const KEY_RUNTIME: &str = "voice-runtime";
 pub const KEY_PREVIEW: &str = "preview";
+pub const KEY_GLASS: &str = "glass";
 pub const KEY_WHISPER: &str = "voice-whisper";
 
 /// Vosk models come in two layouts: the current one with `am/`, `conf/` and `graph/`
@@ -123,11 +127,17 @@ pub const PREVIEW_PREFIX: &str = "preview:";
 pub struct PackManager {
     root: PathBuf,
     ctx: egui::Context,
-    pub index: Option<PackIndex>,
+    /// Answers to "is this on disk?", good for a second. The Add-ons page asks for each one
+    /// every time it's drawn.
+    on_disk: RefCell<HashMap<String, (Instant, bool)>>,
+    pub index: Option<Arc<PackIndex>>,
     pub index_state: IndexState,
     pub jobs: HashMap<String, Arc<Progress>>,
-    pub themes: Vec<InstalledTheme>,
-    pub effects: Vec<InstalledEffects>,
+    /// Shared, so drawing the list doesn't copy it.
+    pub themes: Arc<Vec<InstalledTheme>>,
+    pub effects: Arc<Vec<InstalledEffects>>,
+    /// The Liquid Glass look, when it's installed.
+    pub glass: Option<GlassFile>,
     /// A theme shown without installing it. Its file is deleted as soon as it's loaded, so
     /// nothing stays on disk; ending the preview forgets it entirely.
     pub preview: Option<(InstalledTheme, ThemePack)>,
@@ -142,11 +152,13 @@ impl PackManager {
         let mut m = Self {
             root,
             ctx,
+            on_disk: RefCell::default(),
             index: None,
             index_state: IndexState::Idle,
             jobs: HashMap::new(),
-            themes: Vec::new(),
-            effects: Vec::new(),
+            themes: Arc::default(),
+            effects: Arc::default(),
+            glass: None,
             preview: None,
             preview_pending: None,
             tx,
@@ -154,7 +166,26 @@ impl PackManager {
         };
         m.scan_themes();
         m.scan_effects();
+        m.scan_glass();
         m
+    }
+
+    /// `check`, asked at most once a second per `key`.
+    fn on_disk(&self, key: &str, check: impl FnOnce() -> bool) -> bool {
+        let mut known = self.on_disk.borrow_mut();
+        if let Some((at, yes)) = known.get(key) {
+            if at.elapsed() < Duration::from_secs(1) {
+                return *yes;
+            }
+        }
+        let yes = check();
+        known.insert(key.to_string(), (Instant::now(), yes));
+        yes
+    }
+
+    /// Look again: something was just installed or removed.
+    fn forget_on_disk(&self) {
+        self.on_disk.borrow_mut().clear();
     }
 
     pub fn voice_runtime_dir(&self) -> PathBuf {
@@ -172,7 +203,7 @@ impl PackManager {
     /// ffmpeg.exe from the hover-preview add-on, if it is installed.
     pub fn preview_ffmpeg(&self) -> Option<PathBuf> {
         let exe = self.preview_dir().join("ffmpeg.exe");
-        exe.is_file().then_some(exe)
+        self.on_disk(KEY_PREVIEW, || exe.is_file()).then_some(exe)
     }
 
     pub fn install_preview(&mut self) {
@@ -195,6 +226,7 @@ impl PackManager {
 
     pub fn remove_preview(&mut self) {
         let _ = fs::remove_dir_all(self.preview_dir());
+        self.forget_on_disk();
     }
 
     pub fn whisper_dir(&self) -> PathBuf {
@@ -202,7 +234,9 @@ impl PackManager {
     }
 
     pub fn whisper_installed(&self) -> bool {
-        crate::whisper::is_installed(&self.whisper_dir())
+        self.on_disk(KEY_WHISPER, || {
+            crate::whisper::is_installed(&self.whisper_dir())
+        })
     }
 
     pub fn install_whisper(&mut self) {
@@ -225,14 +259,17 @@ impl PackManager {
 
     pub fn remove_whisper(&mut self) {
         let _ = fs::remove_dir_all(self.whisper_dir());
+        self.forget_on_disk();
     }
 
     pub fn runtime_installed(&self) -> bool {
-        self.voice_runtime_dir().join("libvosk.dll").is_file()
+        self.on_disk(KEY_RUNTIME, || {
+            self.voice_runtime_dir().join("libvosk.dll").is_file()
+        })
     }
 
     pub fn model_installed(&self, id: &str) -> bool {
-        is_voice_model(&self.voice_model_dir(id))
+        self.on_disk(id, || is_voice_model(&self.voice_model_dir(id)))
     }
 
     fn themes_dir(&self) -> PathBuf {
@@ -250,7 +287,7 @@ impl PackManager {
     /// Every celebration unlocked by the downloaded packs, in pack order.
     pub fn available_effects(&self) -> Vec<EffectStyle> {
         let mut out = Vec::new();
-        for pack in &self.effects {
+        for pack in self.effects.iter() {
             for style in &pack.styles {
                 if !out.contains(style) {
                     out.push(*style);
@@ -342,10 +379,12 @@ impl PackManager {
 
     pub fn remove_runtime(&mut self) {
         let _ = fs::remove_dir_all(self.voice_runtime_dir());
+        self.forget_on_disk();
     }
 
     pub fn remove_voice(&mut self, id: &str) {
         let _ = fs::remove_dir_all(self.voice_model_dir(id));
+        self.forget_on_disk();
     }
 
     fn previews_dir(&self) -> PathBuf {
@@ -440,10 +479,11 @@ impl PackManager {
     }
 
     pub fn scan_effects(&mut self) {
-        self.effects.clear();
+        self.effects = Arc::default();
         let Ok(rd) = fs::read_dir(self.effects_dir()) else {
             return;
         };
+        let mut effects = Vec::new();
         for entry in rd.flatten() {
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("toml") {
@@ -471,7 +511,7 @@ impl PackManager {
                     .find(|e| e.id == id)
                     .map(|e| (e.name.clone(), e.author.clone()))
             });
-            self.effects.push(InstalledEffects {
+            effects.push(InstalledEffects {
                 id: id.clone(),
                 name: index
                     .as_ref()
@@ -481,14 +521,55 @@ impl PackManager {
                 styles,
             });
         }
-        self.effects.sort_by_key(|e| e.name.to_lowercase());
+        effects.sort_by_key(|e: &InstalledEffects| e.name.to_lowercase());
+        self.effects = Arc::new(effects);
+    }
+
+    fn glass_file(&self) -> PathBuf {
+        self.root.join(KEY_GLASS).join("glass.toml")
+    }
+
+    /// The materials to draw with, when the look is `wanted` and installed.
+    pub fn glass_materials(&self, wanted: bool) -> Option<GlassMaterials> {
+        self.glass.as_ref().filter(|_| wanted).map(|g| g.materials)
+    }
+
+    pub fn install_glass(&mut self) {
+        let Some(pack) = self.index.as_ref().and_then(|i| i.glass.clone()) else {
+            return;
+        };
+        let dest = self.glass_file();
+        self.spawn_job(KEY_GLASS, move |p| {
+            let tmp = dest.with_extension("toml.download");
+            download_verified(&pack.file.url, &tmp, &pack.file.sha256, &p)?;
+            let check = fs::read_to_string(&tmp)
+                .map_err(|e| e.to_string())
+                .and_then(|text| GlassFile::from_toml(&text));
+            if let Err(e) = check {
+                let _ = fs::remove_file(&tmp);
+                return Err(format!("the glass add-on isn't usable: {e}"));
+            }
+            fs::rename(&tmp, &dest).map_err(|e| e.to_string())
+        });
+    }
+
+    pub fn remove_glass(&mut self) {
+        let _ = fs::remove_file(self.glass_file());
+        self.scan_glass();
+    }
+
+    pub fn scan_glass(&mut self) {
+        self.glass = fs::read_to_string(self.glass_file())
+            .ok()
+            .and_then(|text| GlassFile::from_toml(&text).ok());
     }
 
     pub fn scan_themes(&mut self) {
-        self.themes.clear();
+        self.themes = Arc::default();
         let Ok(rd) = fs::read_dir(self.themes_dir()) else {
             return;
         };
+        let mut themes = Vec::new();
         for entry in rd.flatten() {
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("toml") {
@@ -520,7 +601,7 @@ impl PackManager {
                     p.is_file().then_some(p)
                 }
             };
-            self.themes.push(InstalledTheme {
+            themes.push(InstalledTheme {
                 id,
                 name: file.name,
                 author: file.author,
@@ -529,7 +610,8 @@ impl PackManager {
                 background_path,
             });
         }
-        self.themes.sort_by_key(|t| t.name.to_lowercase());
+        themes.sort_by_key(|t: &InstalledTheme| t.name.to_lowercase());
+        self.themes = Arc::new(themes);
     }
 
     /// Palette for a theme id; falls back to the built-in default if it's gone or broken.
@@ -556,7 +638,7 @@ impl PackManager {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::Index(Ok(idx)) => {
-                    self.index = Some(idx);
+                    self.index = Some(Arc::new(idx));
                     self.index_state = IndexState::Ready;
                     // Installed packs were scanned before the index arrived; re-read them
                     // now so their display names and authors come from packs.toml.
@@ -565,6 +647,7 @@ impl PackManager {
                 Msg::Index(Err(e)) => self.index_state = IndexState::Failed(e),
                 Msg::Done { key, result } => {
                     self.jobs.remove(&key);
+                    self.forget_on_disk();
                     match result {
                         Ok(()) => {
                             if let Some(id) = key.strip_prefix("preview-theme-") {
@@ -576,6 +659,9 @@ impl PackManager {
                             }
                             if key.starts_with("theme-") {
                                 self.scan_themes();
+                            }
+                            if key == KEY_GLASS {
+                                self.scan_glass();
                             }
                             if key.starts_with("effects-") {
                                 self.scan_effects();

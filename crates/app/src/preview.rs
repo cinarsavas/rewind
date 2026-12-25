@@ -20,7 +20,7 @@
 //! small texture at a time, only while hovering.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -62,6 +62,9 @@ enum Cmd {
     Hover(Key, PathBuf),
     /// Prepare this clip's frames on disk in the background.
     Prefetch(Key, PathBuf),
+    /// Let go of this file now (it's about to be deleted or renamed): stop ffmpeg if it's
+    /// reading it and forget any queued work for it.
+    Release(PathBuf),
 }
 
 enum Done {
@@ -92,7 +95,8 @@ pub struct Previews {
     rx: Receiver<Done>,
     /// Recently hovered clips, oldest first.
     entries: Vec<Entry>,
-    prefetched: HashSet<Key>,
+    /// Clips already asked for: the version of the file and the frame width.
+    prefetched: HashMap<PathBuf, (SystemTime, u32)>,
     texture: Option<egui::TextureHandle>,
     shown: Option<(Key, usize)>,
     hover_started: Instant,
@@ -111,7 +115,7 @@ impl Previews {
             tx,
             rx,
             entries: Vec::new(),
-            prefetched: HashSet::new(),
+            prefetched: HashMap::new(),
             texture: None,
             shown: None,
             hover_started: Instant::now(),
@@ -152,8 +156,11 @@ impl Previews {
 
     /// Ask for this clip to be prepared in the background (visible rows, window in front).
     pub fn prefetch(&mut self, path: &Path, modified: SystemTime, ffmpeg: &Path, display_px: f32) {
-        let key: Key = (path.to_path_buf(), modified, width_for(display_px));
-        if self.prefetched.insert(key.clone()) {
+        // Called for every visible card on every frame, so check before copying the path.
+        let version = (modified, width_for(display_px));
+        if self.prefetched.get(path) != Some(&version) {
+            self.prefetched.insert(path.to_path_buf(), version);
+            let key: Key = (path.to_path_buf(), version.0, version.1);
             let _ = self.tx.send(Cmd::Prefetch(key, ffmpeg.to_path_buf()));
         }
     }
@@ -248,6 +255,18 @@ impl Previews {
         }
     }
 
+    /// Let go of a clip that's about to be deleted or renamed: stops ffmpeg if it's reading
+    /// it (Windows won't delete a file another program has open) and drops queued work.
+    pub fn release(&mut self, path: &Path) {
+        let _ = self.tx.send(Cmd::Release(path.to_path_buf()));
+        self.prefetched.remove(path);
+        self.entries.retain(|e| e.key.0 != path);
+        if self.hovered.as_ref().map(|k| k.0 == path).unwrap_or(false) {
+            self.hovered = None;
+            self.shown = None;
+        }
+    }
+
     /// The pointer left every thumbnail: restart the loop next time.
     pub fn unhover(&mut self) {
         if self.hovered.take().is_some() {
@@ -272,12 +291,20 @@ enum Stopped {
 fn worker(cache_dir: &Path, cmds: &Receiver<Cmd>, done: &Sender<Done>, ctx: &egui::Context) {
     let mut hover: Option<(Key, PathBuf)> = None;
     let mut background: VecDeque<(Key, PathBuf)> = VecDeque::new();
-    let take = |cmd: Cmd, hover: &mut Option<(Key, PathBuf)>, bg: &mut VecDeque<(Key, PathBuf)>| {
-        match cmd {
+    let take =
+        |cmd: Cmd, hover: &mut Option<(Key, PathBuf)>, bg: &mut VecDeque<(Key, PathBuf)>| match cmd
+        {
             Cmd::Hover(k, f) => *hover = (!f.as_os_str().is_empty()).then_some((k, f)),
             Cmd::Prefetch(k, f) => bg.push_back((k, f)),
-        }
-    };
+            Cmd::Release(path) => {
+                bg.retain(|(k, _)| k.0 != path);
+                if hover.as_ref().map(|(k, _)| k.0 == path).unwrap_or(false) {
+                    *hover = None;
+                }
+            }
+        };
+    // Files let go of while another one was being worked on.
+    let mut released: Vec<PathBuf> = Vec::new();
     loop {
         if hover.is_none() && background.is_empty() {
             match cmds.recv() {
@@ -307,6 +334,7 @@ fn worker(cache_dir: &Path, cmds: &Receiver<Cmd>, done: &Sender<Done>, ctx: &egu
                 cmds,
                 Some(&mut sink),
                 &mut background,
+                &mut released,
             ) {
                 Ok(()) => {
                     let _ = done.send(Done::Finished(key));
@@ -328,8 +356,20 @@ fn worker(cache_dir: &Path, cmds: &Receiver<Cmd>, done: &Sender<Done>, ctx: &egu
 
         if let Some((key, ffmpeg)) = background.pop_front() {
             let mut more = VecDeque::new();
-            let result = run(cache_dir, &key, &ffmpeg, false, cmds, None, &mut more);
+            let result = run(
+                cache_dir,
+                &key,
+                &ffmpeg,
+                false,
+                cmds,
+                None,
+                &mut more,
+                &mut released,
+            );
             background.extend(more);
+            for path in released.drain(..) {
+                background.retain(|(k, _)| k.0 != path);
+            }
             match result {
                 Ok(()) | Err(RunErr::Failed(_)) => {}
                 Err(RunErr::Stopped(Stopped::Closing)) => return,
@@ -362,7 +402,10 @@ fn decode(jpeg: &[u8]) -> Option<egui::ColorImage> {
     let img = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg).ok()?;
     let rgba = img.to_rgba8();
     let size = [rgba.width() as usize, rgba.height() as usize];
-    Some(egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        size,
+        rgba.as_raw(),
+    ))
 }
 
 /// Splits a stream of back-to-back JPEGs (as ffmpeg's mjpeg encoder writes them) into
@@ -426,6 +469,7 @@ fn split_all(bytes: &[u8]) -> Vec<Vec<u8>> {
 /// which also fills the cache. With a `sink`, every frame is handed over as soon as it
 /// exists. A command arriving meanwhile stops ffmpeg and is handed back, except that a
 /// hover keeps going through background requests (they're put in `queue`).
+#[allow(clippy::too_many_arguments)]
 fn run(
     cache_dir: &Path,
     key: &Key,
@@ -434,6 +478,7 @@ fn run(
     cmds: &Receiver<Cmd>,
     mut sink: Option<&mut dyn FnMut(Vec<u8>)>,
     queue: &mut VecDeque<(Key, PathBuf)>,
+    released: &mut Vec<PathBuf>,
 ) -> Result<(), RunErr> {
     let file = cache_file(cache_dir, key);
     if let Ok(bytes) = std::fs::read(&file) {
@@ -466,10 +511,7 @@ fn run(
             "-an",
             "-sn",
             "-vf",
-            &format!(
-                "fps={EXTRACT_FPS},scale={}:-2:flags=fast_bilinear",
-                key.2
-            ),
+            &format!("fps={EXTRACT_FPS},scale={}:-2:flags=fast_bilinear", key.2),
             "-f",
             "image2pipe",
             "-c:v",
@@ -538,6 +580,11 @@ fn run(
         match cmds.try_recv() {
             // Background requests just wait their turn; only a hover stops ffmpeg.
             Ok(Cmd::Prefetch(k, f)) => queue.push_back((k, f)),
+            // Another file is being deleted: forget it, keep going with this one.
+            Ok(Cmd::Release(path)) if path != key.0 => {
+                queue.retain(|(k, _)| k.0 != path);
+                released.push(path);
+            }
             // "Stopped hovering" only matters to a hover stream.
             Ok(Cmd::Hover(_, f)) if !foreground && f.as_os_str().is_empty() => {}
             Ok(c) => {

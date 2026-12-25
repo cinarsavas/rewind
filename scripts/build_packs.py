@@ -10,6 +10,7 @@ Produces, in --out:
   voice-<id>.zip       one Vosk language model per language (flat)
   theme-<id>.toml      every file in /themes
   effects-<id>.toml    downloadable toggle celebrations
+  glass-liquid.toml    the Liquid Glass look, from /addons
   preview-ffmpeg.zip   ffmpeg.exe for hover previews (and trimming), from BtbN/FFmpeg-Builds
   voice-whisper.zip    whisper-server.exe + DLLs + a multilingual model (optional voice check)
   packs.toml           index with a SHA-256 for every file, read by the app (Add-ons page)
@@ -75,12 +76,18 @@ def toml_str(s: str) -> str:
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def toml_value(text: str, key: str) -> str:
+    """The first top-of-line `key = "value"` in a small TOML file, or an empty string."""
+    return next((l.split("=", 1)[1].strip().strip('"') for l in text.splitlines() if l.startswith(key)), "")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", required=True, help="owner/name of the GitHub repo")
     ap.add_argument("--tag", required=True, help="release tag the assets will be uploaded to")
     ap.add_argument("--out", default="dist/packs")
     ap.add_argument("--themes", default="themes")
+    ap.add_argument("--addons", default="addons")
     args = ap.parse_args()
 
     out = pathlib.Path(args.out)
@@ -164,11 +171,19 @@ def main() -> int:
               f"url = {toml_str(f'{base}/{effects_file.name}')}", f"sha256 = {toml_str(sha256(effects_file))}",
               f"size_bytes = {effects_file.stat().st_size}", ""]
 
+    glass = pathlib.Path(args.addons) / "glass-liquid.toml"
+    dest = out / glass.name
+    shutil.copyfile(glass, dest)
+    text = glass.read_text(encoding="utf-8")
+    lines += ["[glass]", 'id = "liquid"', f"name = {toml_str(toml_value(text, 'name') or 'Liquid Glass')}",
+              f"author = {toml_str(toml_value(text, 'author'))}",
+              f"url = {toml_str(f'{base}/{dest.name}')}", f"sha256 = {toml_str(sha256(dest))}", f"size_bytes = {dest.stat().st_size}", ""]
+
     for t in sorted(pathlib.Path(args.themes).glob("*.toml")):
         text = t.read_text(encoding="utf-8")
-        name = next((l.split("=", 1)[1].strip().strip('"') for l in text.splitlines() if l.startswith("name")), t.stem)
-        author = next((l.split("=", 1)[1].strip().strip('"') for l in text.splitlines() if l.startswith("author")), "")
-        swatch = next((l.split("=", 1)[1].strip().strip('"') for l in text.splitlines() if l.startswith("accent")), "")
+        name = toml_value(text, "name") or t.stem
+        author = toml_value(text, "author")
+        swatch = toml_value(text, "accent")
         dest = out / f"theme-{t.stem}.toml"
         shutil.copyfile(t, dest)
         lines += ["[[theme]]", f"id = {toml_str(t.stem)}", f"name = {toml_str(name)}", f"author = {toml_str(author)}", f"swatch = {toml_str(swatch)}",
