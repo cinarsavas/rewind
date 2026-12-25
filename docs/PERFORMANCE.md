@@ -31,6 +31,10 @@ The Replay page shows a **THIS APP** card: CPU % (of the whole machine, like Tas
 - Caches video thumbnails through Windows and loads them lazily, one at a time.
 - Skips drawing when the window is hidden, minimised or idle.
 
+## Liquid Glass
+
+The add-on adds a little GPU work to each redraw and about 25 MB of memory. Nothing redraws while the window is idle or hidden, so it costs next to nothing during a game. The **Low-end PC** preset and the **Low-power interface** switch it off.
+
 ## Reporting a performance problem
 
 Open an issue with: CPU and GPU model, Windows version, your preset or settings, and what the **THIS APP** card shows while recording. That tells us whether it's the encoder, the capture or the UI.

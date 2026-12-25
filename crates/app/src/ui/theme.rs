@@ -9,6 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+use super::glass;
 use rewind_core::theme::{parse_hex, Palette, Rgb, ThemeLayout};
 
 /// The active colours, resolved to egui types. Read with [`pal`].
@@ -97,6 +98,8 @@ impl Pal {
 }
 
 thread_local! {
+    /// The palette being shown, or faded to.
+    static TARGET: Cell<Palette> = Cell::new(Palette::default_dark());
     static PAL: Cell<Pal> = Cell::new(Pal::from(&Palette::default_dark()));
     static TWEEN: RefCell<Option<Tween>> = const { RefCell::new(None) };
     static LAYOUT: RefCell<Layout> = RefCell::new(Layout::default());
@@ -228,11 +231,40 @@ pub fn paint_background(ui: &egui::Ui) {
     }
 }
 
+/// The colours the theme's own background can show behind the interface; empty when it has
+/// none. An image counts as anything from black to white, darkened by its dimming.
+pub fn background_colors() -> Vec<Rgb> {
+    let l = layout();
+    let rgb = |c: Color32| [c.r(), c.g(), c.b()];
+    if l.background.is_some() {
+        let white = ((1.0 - l.background_dim) * 255.0).round() as u8;
+        return vec![[0; 3], [white / 2; 3], [white; 3]];
+    }
+    if let (Some(top), Some(bottom)) = (l.background_top, l.background_bottom) {
+        return vec![rgb(top), rgb(top.lerp_to_gamma(bottom, 0.5)), rgb(bottom)];
+    }
+    l.background_color.map(rgb).into_iter().collect()
+}
+
+/// Changes whenever [`paint_background`] would paint something else.
+pub fn background_key() -> impl std::hash::Hash {
+    let l = layout();
+    (
+        l.background.as_ref().map(|t| t.id()),
+        l.background_dim.to_bits(),
+        l.background_top,
+        l.background_bottom,
+        l.background_color,
+    )
+}
+
 /// Fill for the navigation bar and bottom bars. Slightly translucent over a background so the
 /// theme image stays visible without making the labels unreadable.
 pub fn nav_fill() -> Color32 {
     let c = pal().nav;
-    if layout().has_background() {
+    if glass::on() {
+        Color32::TRANSPARENT
+    } else if LAYOUT.with_borrow(Layout::has_background) {
         Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 214)
     } else {
         c
@@ -241,7 +273,7 @@ pub fn nav_fill() -> Color32 {
 
 /// Fill for the scrolling content area. Transparent over a background, solid otherwise.
 pub fn content_fill() -> Color32 {
-    if layout().has_background() {
+    if glass::on() || LAYOUT.with_borrow(Layout::has_background) {
         Color32::TRANSPARENT
     } else {
         pal().panel
@@ -249,7 +281,7 @@ pub fn content_fill() -> Color32 {
 }
 
 pub fn card_radius() -> u8 {
-    layout().card_radius
+    LAYOUT.with_borrow(|l| l.card_radius)
 }
 
 fn rgb_u32(c: Color32) -> u32 {
@@ -281,10 +313,21 @@ struct Tween {
 
 /// Current palette (UI thread only, which is the only place it's used).
 pub fn pal() -> Pal {
-    PAL.with(|p| p.get())
+    let mut p = PAL.get();
+    if glass::on() {
+        // The quietest captions are made for flat cards; on glass they'd get lost.
+        p.faint = p.faint.lerp_to_gamma(p.muted, 0.7);
+    }
+    p
+}
+
+/// The palette in use, ignoring a cross-fade that is still running.
+pub fn target_palette() -> Palette {
+    TARGET.get()
 }
 
 pub fn set_palette(p: &Palette) {
+    TARGET.set(*p);
     TWEEN.with(|t| *t.borrow_mut() = None);
     PAL.with(|cell| cell.set(Pal::from(p)));
 }
@@ -292,6 +335,7 @@ pub fn set_palette(p: &Palette) {
 /// Switch palettes with a short cross-fade instead of a hard cut. Falls back to an
 /// instant switch when animations are off.
 pub fn fade_to(ctx: &egui::Context, p: &Palette) {
+    TARGET.set(*p);
     let to = Pal::from(p);
     let from = pal();
     if !animations_on() || from == to {
@@ -415,7 +459,7 @@ pub fn apply_visuals(ctx: &egui::Context) {
     *v = egui::Visuals::dark();
     v.panel_fill = p.panel;
     v.window_fill = p.card;
-    v.extreme_bg_color = p.deep;
+    v.extreme_bg_color = glass::thin(p.deep, 0.5);
     v.faint_bg_color = p.card;
     v.override_text_color = Some(p.text);
     v.window_corner_radius = CornerRadius::same(card_radius());
@@ -427,6 +471,8 @@ pub fn apply_visuals(ctx: &egui::Context) {
         color: Color32::from_black_alpha(120),
     };
     v.popup_shadow = v.window_shadow;
+    // Glass dialogs have no title bar of their own colour.
+    v.window_highlight_topmost = !glass::on();
     v.selection.bg_fill = p.accent_dim;
     v.selection.stroke = Stroke::new(1.0, p.accent);
     v.hyperlink_color = p.accent;
@@ -442,8 +488,10 @@ pub fn apply_visuals(ctx: &egui::Context) {
         w.corner_radius = r;
     }
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.stroke);
-    v.widgets.inactive.bg_fill = p.card_hi;
-    v.widgets.inactive.weak_bg_fill = p.card_hi;
+    v.widgets.inactive.bg_fill = glass::thin(p.card_hi, 0.7);
+    v.widgets.inactive.weak_bg_fill = glass::thin(p.card_hi, 0.6);
+    // The close button of dialogs and the arrow of dropdowns.
+    v.widgets.inactive.fg_stroke.color = p.muted;
     v.widgets.inactive.bg_stroke = Stroke::new(1.0, p.stroke);
     v.widgets.hovered.bg_fill = p.hover;
     v.widgets.hovered.weak_bg_fill = p.hover;
@@ -484,14 +532,14 @@ pub fn muted(text: impl AsRef<str>) -> RichText {
 }
 
 pub fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::Frame::new()
+    let frame = egui::Frame::new()
         .fill(pal().card)
         .stroke(Stroke::new(1.0, pal().stroke))
         .corner_radius(CornerRadius::same(card_radius()))
-        .inner_margin(Margin::symmetric(20, 16))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui)
-        })
-        .inner
+        .inner_margin(Margin::symmetric(20, 16));
+    glass::framed(ui, frame, glass::Kind::Card, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui)
+    })
+    .inner
 }

@@ -1,4 +1,5 @@
 mod effects;
+mod glass;
 pub(crate) mod i18n;
 mod theme;
 mod views;
@@ -6,6 +7,7 @@ mod widgets;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
@@ -65,6 +67,19 @@ pub enum Msg {
     UpdateReady(Result<(), String>),
     /// A smaller copy for sharing is ready (or failed).
     Shared(Result<PathBuf, String>),
+    /// A clip was deleted (or couldn't be); `bool` is whether it was deleted for good.
+    Deleted(PathBuf, bool, Result<(), String>),
+}
+
+/// Whether a file error means "another program has it open" (Windows sharing violation).
+pub fn file_in_use(error: &str) -> bool {
+    let e = error.to_lowercase();
+    e.contains("in use")
+        || e.contains("being used")
+        || e.contains("80270027")
+        || e.contains("-2144927705")
+        || e.contains("os error 32")
+        || e.contains("os error 33")
 }
 
 /// What the About page knows about newer releases.
@@ -109,10 +124,11 @@ pub struct Toast {
     pub at: Instant,
 }
 
-/// A clip plus the display strings for it. Rebuilt at most every few seconds, never per frame.
+/// What the pages show for the clip at the same place in [`RewindApp::clips`]. Rebuilt at
+/// most every few seconds, never per frame.
 pub struct ClipRow {
-    pub clip: Clip,
     pub meta: String,
+    pub favorite: bool,
 }
 
 fn clip_meta(now: SystemTime, clip: &Clip) -> String {
@@ -247,8 +263,9 @@ pub struct RewindApp {
     fx: Vec<effects::FxEvent>,
     fx_seed: u32,
     /// Audio endpoints for the settings dropdowns; refreshed on demand.
-    pub output_devices: Vec<crate::audio::AudioDevice>,
-    pub input_devices: Vec<crate::audio::AudioDevice>,
+    /// Shared, so drawing them doesn't copy the lists.
+    pub output_devices: Arc<[crate::audio::AudioDevice]>,
+    pub input_devices: Arc<[crate::audio::AudioDevice]>,
     pub update_state: UpdateState,
     update_auto_checked: bool,
     /// Name of the clip a small copy is being made of, while it runs.
@@ -292,6 +309,10 @@ impl RewindApp {
             packs.background_for(&cfg.theme).as_deref(),
             &cc.egui_ctx,
         ));
+        glass::set(
+            packs.glass_materials(cfg.glass && !cfg.low_power_ui),
+            cfg.glass_tint,
+        );
         theme::apply_visuals(&cc.egui_ctx);
         let (tx, rx) = channel();
         // One long-lived worker scans the clips folder off the UI thread on request.
@@ -429,8 +450,8 @@ impl RewindApp {
             clip_row_h: 0.0,
             fx: Vec::new(),
             fx_seed: 0x9E37_79B9,
-            output_devices: crate::audio::output_devices(),
-            input_devices: crate::audio::input_devices(),
+            output_devices: crate::audio::output_devices().into(),
+            input_devices: crate::audio::input_devices().into(),
             update_state: UpdateState::Idle,
             update_auto_checked: false,
             recent_errors: std::collections::VecDeque::new(),
@@ -509,8 +530,8 @@ impl RewindApp {
 
     /// Re-read the Windows audio endpoints. Cheap enough to call from a button.
     pub fn refresh_audio_devices(&mut self) {
-        self.output_devices = crate::audio::output_devices();
-        self.input_devices = crate::audio::input_devices();
+        self.output_devices = crate::audio::output_devices().into();
+        self.input_devices = crate::audio::input_devices().into();
     }
 
     /// Switch to the theme in the draft: colours cross-fade, layout and background swap at
@@ -725,12 +746,16 @@ impl RewindApp {
                 row.meta = clip_meta(now, clip);
             }
         } else {
+            let starred: std::collections::HashSet<&str> =
+                self.cfg.favorites.iter().map(String::as_str).collect();
+            let root = &self.cfg.output_dir;
             self.clip_rows = self
                 .clips
                 .iter()
                 .map(|c| ClipRow {
                     meta: clip_meta(now, c),
-                    clip: c.clone(),
+                    favorite: !starred.is_empty()
+                        && starred.contains(library::relative_key(root, &c.path).as_str()),
                 })
                 .collect();
             self.filter_dirty = true;
@@ -745,22 +770,16 @@ impl RewindApp {
             return;
         }
         let needle = self.clip_filter.trim().to_lowercase();
-        let favorites: Option<std::collections::HashSet<&str>> = self
-            .favorites_only
-            .then(|| self.cfg.favorites.iter().map(String::as_str).collect());
-        let root = self.cfg.output_dir.clone();
         self.filter_idx = self
-            .clip_rows
+            .clips
             .iter()
+            .zip(&self.clip_rows)
             .enumerate()
-            .filter(|(_, r)| {
-                (needle.is_empty()
-                    || r.clip.name.to_lowercase().contains(&needle)
-                    || r.clip.group.to_lowercase().contains(&needle))
-                    && favorites
-                        .as_ref()
-                        .map(|f| f.contains(library::relative_key(&root, &r.clip.path).as_str()))
-                        .unwrap_or(true)
+            .filter(|(_, (clip, row))| {
+                (row.favorite || !self.favorites_only)
+                    && (needle.is_empty()
+                        || clip.name.to_lowercase().contains(&needle)
+                        || clip.group.to_lowercase().contains(&needle))
             })
             .map(|(i, _)| i)
             .collect();
@@ -831,17 +850,18 @@ impl RewindApp {
         // The voice microphone: its own choice, or the same one the recording uses. (Changing
         // the recording mic used to leave the listener on the old one until a restart.)
         let device = if self.cfg.voice.mic.is_empty() {
-            self.cfg.audio.mic_device.clone()
+            &self.cfg.audio.mic_device
         } else {
-            self.cfg.voice.mic.clone()
+            &self.cfg.voice.mic
         };
         if self.voice.is_some()
             && self.voice_running_cfg.as_ref() == Some(&self.cfg.voice)
             && self.voice_running_whisper == whisper
-            && self.voice_running_device == device
+            && self.voice_running_device == *device
         {
             return;
         }
+        let device = device.clone();
         self.voice = None;
         self.voice_error = None;
         let quick = self.quick.clone();
@@ -1001,10 +1021,16 @@ impl RewindApp {
         }
         let _ = writeln!(
             out,
-            "Add-ons: voice runtime {}, effects {}, themes {}",
+            "Add-ons: voice runtime {}, effects {}, themes {}, glass {}",
             self.packs.runtime_installed(),
             self.packs.effects.len(),
-            self.packs.themes.len()
+            self.packs.themes.len(),
+            match glass::failure() {
+                Some(e) => format!("failed: {e}"),
+                None if glass::on() => "on".into(),
+                None if self.packs.glass.is_some() => "off".into(),
+                None => "not installed".into(),
+            }
         );
         for e in &self.hotkey_errors {
             let _ = writeln!(out, "Hotkey: {e}");
@@ -1066,7 +1092,7 @@ impl RewindApp {
     }
 
     fn start_engine(&mut self) {
-        match Engine::start(&self.cfg, &Self::module_dir()) {
+        match Engine::start(&self.cfg, &Self::module_dir(), &log_dir()) {
             Ok(engine) => {
                 for note in &engine.notes {
                     log::warn!("{note}");
@@ -1164,16 +1190,27 @@ impl RewindApp {
     /// Keep the quick-save armed with the current engine and settings.
     fn sync_quick(&mut self) {
         let ready = matches!(self.phase, Phase::Ready) && self.buffer_active();
+        // Asked every frame, so compare in place and only copy when something changed.
+        let sound = self
+            .cfg
+            .sound_on_save
+            .then_some(self.cfg.clip_sound.as_str());
+        if let Some((was_ready, gen, s)) = &self.quick_armed {
+            if (*was_ready, *gen) == (ready, self.engine_gen)
+                && s.root == self.cfg.output_dir
+                && s.per_game == self.cfg.per_game_folders
+                && s.sound.as_deref() == sound
+            {
+                return;
+            }
+        }
         let settings = quick::Settings {
             root: self.cfg.output_dir.clone(),
             per_game: self.cfg.per_game_folders,
-            sound: self.cfg.sound_on_save.then(|| self.cfg.clip_sound.clone()),
+            sound: sound.map(str::to_owned),
             sounds_dir: sounds_dir(),
         };
         let key = (ready, self.engine_gen, settings.clone());
-        if self.quick_armed.as_ref() == Some(&key) {
-            return;
-        }
         let saver = if ready {
             self.engine.as_ref().and_then(|e| e.saver())
         } else {
@@ -1234,10 +1271,44 @@ impl RewindApp {
         }
         self.draft.favorites = self.cfg.favorites.clone();
         self.save_quietly();
-        self.filter_dirty = true;
+        // The rows carry the star.
+        self.clip_rows_rev = u64::MAX;
     }
 
     /// Keep a favourite when its file is renamed or deleted.
+    /// Delete a clip (Recycle Bin, or for good when "Delete permanently" is on). Rewind's
+    /// own preview worker lets go of the file first, and the delete is retried for a few
+    /// seconds while something still holds it (a just-saved clip is often still being read
+    /// for its preview or thumbnail), on a worker thread so the window never stalls.
+    pub fn delete_clip(&mut self, clip: &Clip) {
+        self.previews.release(&clip.path);
+        let path = clip.path.clone();
+        let permanent = self.cfg.delete_permanently;
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let attempt = || {
+                if permanent {
+                    std::fs::remove_file(&path).map_err(|e| e.to_string())
+                } else {
+                    trash::delete(&path).map_err(|e| e.to_string())
+                }
+            };
+            let mut result = attempt();
+            for _ in 0..20 {
+                match &result {
+                    Err(e) if file_in_use(e) => {
+                        std::thread::sleep(std::time::Duration::from_millis(150));
+                        result = attempt();
+                    }
+                    _ => break,
+                }
+            }
+            let _ = tx.send(Msg::Deleted(path, permanent, result));
+            ctx.request_repaint();
+        });
+    }
+
     pub fn favorite_moved(&mut self, from: &std::path::Path, to: Option<&std::path::Path>) {
         let old = library::relative_key(&self.cfg.output_dir, from);
         let Some(i) = self.cfg.favorites.iter().position(|f| *f == old) else {
@@ -1253,6 +1324,7 @@ impl RewindApp {
         }
         self.draft.favorites = self.cfg.favorites.clone();
         self.save_quietly();
+        self.clip_rows_rev = u64::MAX;
     }
 
     /// Delete the oldest clips (never favourites) until the folder fits the storage limit.
@@ -1531,6 +1603,29 @@ impl RewindApp {
                         ),
                     }
                 }
+                Msg::Deleted(path, permanent, result) => {
+                    match result {
+                        Ok(()) => {
+                            self.favorite_moved(&path, None);
+                            self.notify(
+                                i18n::t(if permanent {
+                                    "Clip deleted"
+                                } else {
+                                    "Moved to Recycle Bin"
+                                }),
+                                false,
+                            );
+                        }
+                        Err(e) if file_in_use(&e) => self.notify(
+                            i18n::t("Couldn't delete: the clip is open in another program (a video player or editor). Close it and try again."),
+                            true,
+                        ),
+                        Err(e) => {
+                            self.notify(i18n::tf("Couldn't delete: {e}", &[("e", &e)]), true)
+                        }
+                    }
+                    self.refresh_clips(true);
+                }
                 Msg::Update(Ok(None)) => self.update_state = UpdateState::UpToDate,
                 Msg::Update(Err(e)) => self.update_state = UpdateState::Failed(e),
             }
@@ -1615,10 +1710,19 @@ pub fn themes_dir() -> PathBuf {
     directories_dir().join("packs").join("themes")
 }
 
-fn directories_dir() -> PathBuf {
-    Config::default_path()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| PathBuf::from("."))
+/// Where OBS's log is kept (shown on the error screen).
+fn log_dir() -> PathBuf {
+    directories_dir().join("logs")
+}
+
+/// The settings folder. Asked of Windows once; it can't move while Rewind runs.
+fn directories_dir() -> &'static std::path::Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        Config::default_path()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_else(|| PathBuf::from("."))
+    })
 }
 
 impl eframe::App for RewindApp {
@@ -1643,6 +1747,10 @@ impl eframe::App for RewindApp {
                     if key.starts_with("theme-") {
                         // The chosen theme may have just arrived: draw it again.
                         self.applied_theme.clear();
+                    }
+                    if key == crate::packs::KEY_GLASS {
+                        // Show it straight away; Apply keeps it.
+                        self.draft.glass = true;
                     }
                     self.invalidate_voice_files();
                     self.refresh_preview_exe();
@@ -1673,6 +1781,13 @@ impl eframe::App for RewindApp {
             theme::set_animations(ctx, self.draft.animations);
         }
         theme::set_extra_motion(self.draft.extra_motion && !self.draft.low_power_ui);
+        // Glass follows the draft too. It needs the visuals rebuilt when it comes or goes.
+        let glass = self.draft.glass && !self.draft.low_power_ui;
+        let glass = self.packs.glass_materials(glass);
+        if glass::set(glass, self.draft.glass_tint) {
+            theme::apply_visuals(ctx);
+            ctx.request_repaint();
+        }
         if theme::tick_tween() {
             theme::apply_visuals(ctx);
         }

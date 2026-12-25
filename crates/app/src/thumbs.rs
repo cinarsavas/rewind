@@ -2,7 +2,7 @@
 //! Windows' own thumbnail cache, so there is no ffmpeg to ship and repeat views are nearly free.
 //! One worker thread, lazy requests, a small texture cache: gentle on slow PCs.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::path::{Path, PathBuf};
@@ -31,14 +31,26 @@ struct Raw {
     rgba: Vec<u8>,
 }
 
-type Key = (PathBuf, Option<SystemTime>);
+type Key = (PathBuf, SystemTime);
+
+struct Entry {
+    /// The version of the file this is for; a rewritten clip gets a new thumbnail.
+    modified: SystemTime,
+    state: State,
+    /// The tick it was last drawn on, for LRU eviction.
+    used: u64,
+}
+
+enum State {
+    Asked,
+    /// `None`: Windows has no thumbnail for it.
+    Done(Option<egui::TextureHandle>),
+}
 
 pub struct Thumbs {
     tx: Sender<Key>,
     rx: Receiver<(Key, Option<Raw>)>,
-    /// Finished thumbnails with the tick they were last drawn on, for LRU eviction.
-    textures: HashMap<Key, (Option<egui::TextureHandle>, u64)>,
-    requested: HashSet<Key>,
+    entries: HashMap<PathBuf, Entry>,
     tick: u64,
 }
 
@@ -67,8 +79,7 @@ impl Thumbs {
         Self {
             tx,
             rx,
-            textures: HashMap::new(),
-            requested: HashSet::new(),
+            entries: HashMap::new(),
             tick: 0,
         }
     }
@@ -82,45 +93,60 @@ impl Thumbs {
     ) -> Option<egui::TextureHandle> {
         self.drain(ctx);
         self.tick += 1;
-        let key: Key = (path.to_path_buf(), Some(modified));
-        if let Some((t, used)) = self.textures.get_mut(&key) {
-            *used = self.tick;
-            return t.clone();
+        if let Some(e) = self.entries.get_mut(path) {
+            if e.modified == modified {
+                e.used = self.tick;
+                return match &e.state {
+                    State::Asked => None,
+                    State::Done(t) => t.clone(),
+                };
+            }
         }
-        if self.requested.insert(key.clone()) {
-            let _ = self.tx.send(key);
-        }
+        self.entries.insert(
+            path.to_path_buf(),
+            Entry {
+                modified,
+                state: State::Asked,
+                used: self.tick,
+            },
+        );
+        let _ = self.tx.send((path.to_path_buf(), modified));
         None
     }
 
     fn drain(&mut self, ctx: &egui::Context) {
-        while let Ok((key, raw)) = self.rx.try_recv() {
+        while let Ok(((path, modified), raw)) = self.rx.try_recv() {
             // Evict the least recently drawn thumbnail instead of dropping the whole cache:
             // clearing everything made a library of 100+ clips reload thumbnails forever.
-            while self.textures.len() >= MAX_TEXTURES {
-                let Some(oldest) = self
-                    .textures
+            let done = |e: &Entry| matches!(e.state, State::Done(_));
+            while self.entries.values().filter(|e| done(e)).count() >= MAX_TEXTURES {
+                let oldest = self
+                    .entries
                     .iter()
-                    .min_by_key(|(_, (_, used))| *used)
-                    .map(|(k, _)| k.clone())
-                else {
-                    break;
-                };
-                self.textures.remove(&oldest);
-                self.requested.remove(&oldest);
+                    .filter(|(_, e)| done(e))
+                    .min_by_key(|(_, e)| e.used)
+                    .map(|(k, _)| k.clone());
+                let Some(oldest) = oldest else { break };
+                self.entries.remove(&oldest);
             }
-            let tex = raw.map(|r| {
+            // Forgotten, or the file changed again since: not wanted any more.
+            let Some(e) = self
+                .entries
+                .get_mut(&path)
+                .filter(|e| e.modified == modified)
+            else {
+                continue;
+            };
+            e.state = State::Done(raw.map(|r| {
                 let image = egui::ColorImage::from_rgba_unmultiplied([r.w, r.h], &r.rgba);
-                ctx.load_texture(key.0.to_string_lossy(), image, egui::TextureOptions::LINEAR)
-            });
-            self.textures.insert(key, (tex, self.tick));
+                ctx.load_texture(path.to_string_lossy(), image, egui::TextureOptions::LINEAR)
+            }));
         }
     }
 
     /// Forget everything, for example after the thumbnails setting is switched off.
     pub fn clear(&mut self) {
-        self.textures.clear();
-        self.requested.clear();
+        self.entries.clear();
     }
 }
 

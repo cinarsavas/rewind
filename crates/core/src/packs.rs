@@ -75,6 +75,17 @@ impl EffectFile {
     }
 }
 
+/// The Liquid Glass look: a small file with the materials (see [`crate::glass`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GlassPack {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(flatten)]
+    pub file: PackFile,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PackIndex {
@@ -83,6 +94,7 @@ pub struct PackIndex {
     pub voice: Vec<VoicePack>,
     pub theme: Vec<ThemePack>,
     pub effects: Vec<EffectPack>,
+    pub glass: Option<GlassPack>,
     /// Hover previews: a zip with ffmpeg.exe, used to pull frames from clips (and to trim).
     pub preview: Option<PackFile>,
     /// Whisper double-check for voice clipping: whisper-server.exe, its DLLs and a model.
@@ -108,6 +120,9 @@ impl PackIndex {
         if let Some(w) = &self.whisper {
             files.push(("whisper", w));
         }
+        if let Some(g) = &self.glass {
+            files.push((g.id.as_str(), &g.file));
+        }
         files.extend(self.voice.iter().map(|v| (v.id.as_str(), &v.file)));
         files.extend(self.theme.iter().map(|t| (t.id.as_str(), &t.file)));
         files.extend(self.effects.iter().map(|e| (e.id.as_str(), &e.file)));
@@ -128,6 +143,7 @@ impl PackIndex {
             .map(|v| &v.id)
             .chain(self.theme.iter().map(|t| &t.id))
             .chain(self.effects.iter().map(|e| &e.id))
+            .chain(self.glass.iter().map(|g| &g.id))
         {
             if !valid_id(id) {
                 return Err(format!("pack id '{id}' contains unsafe characters"));
@@ -317,6 +333,17 @@ mod tests {
             index_url("me/rewind"),
             "https://github.com/me/rewind/releases/latest/download/packs.toml"
         );
+    }
+
+    #[test]
+    fn glass_pack_is_read_and_checked() {
+        let entry = |id: &str, host: &str| {
+            format!("[glass]\nid=\"{id}\"\nname=\"Liquid Glass\"\nurl=\"https://{host}/o/r/g.toml\"\nsha256=\"{HASH}\"\n")
+        };
+        let idx = PackIndex::from_toml(&entry("liquid", "github.com")).unwrap();
+        assert_eq!(idx.glass.unwrap().name, "Liquid Glass");
+        assert!(PackIndex::from_toml(&entry("liquid", "evil.example")).is_err());
+        assert!(PackIndex::from_toml(&entry("../x", "github.com")).is_err());
     }
 
     #[test]

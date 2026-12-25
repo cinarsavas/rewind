@@ -88,6 +88,62 @@ pub struct Engine {
     pub cpu_encoding: bool,
     /// What is really encoding the video, e.g. "H.264 · CPU" or "HEVC · GPU".
     pub encoder_label: String,
+    /// How video had to be set up for OBS to start on this PC (see [`VideoMode`]); used
+    /// again whenever settings are applied.
+    video_mode: VideoMode,
+}
+
+/// How OBS's video is set up. Normally the first graphics adapter with the user's settings;
+/// if OBS can't start that way ("Could not reset obs video"), Rewind falls back.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum VideoMode {
+    Normal,
+    /// The second graphics adapter. Laptops have two (integrated + NVIDIA/AMD), and after a
+    /// driver update or a GPU-mode switch the first one can refuse to start.
+    SecondAdapter,
+    /// A safe canvas (1080p in, 720p out, 30 fps, conversion on the CPU) on the first
+    /// adapter, for a resolution or frame rate the graphics driver won't accept.
+    Safe,
+}
+
+impl VideoMode {
+    fn note(self) -> Option<&'static str> {
+        match self {
+            VideoMode::Normal => None,
+            VideoMode::SecondAdapter => Some(
+                "OBS couldn't start on your main graphics adapter, so Rewind is using the second one. Updating or reinstalling the graphics driver usually fixes this.",
+            ),
+            VideoMode::Safe => Some(
+                "OBS couldn't start with your video settings, so Rewind is recording at 720p and 30 FPS. Updating the graphics driver or picking a lower resolution in Settings may help.",
+            ),
+        }
+    }
+}
+
+/// Where OBS's own log goes; shown on the error screen and included when copying the error.
+pub fn obs_log_path(log_dir: &Path) -> PathBuf {
+    log_dir.join("obs.log")
+}
+
+/// The last lines of OBS's log that explain a failure (errors and graphics messages).
+pub fn obs_log_excerpt(log_dir: &Path) -> String {
+    let Ok(text) = std::fs::read_to_string(obs_log_path(log_dir)) else {
+        return String::new();
+    };
+    let wanted = |l: &str| {
+        let l = l.to_lowercase();
+        l.contains("error")
+            || l.contains("fail")
+            || l.contains("adapter")
+            || l.contains("d3d")
+            || l.contains("dxgi")
+            || l.contains("feature level")
+            || l.contains("driver")
+            || l.contains("warning")
+    };
+    let lines: Vec<&str> = text.lines().filter(|l| wanted(l)).collect();
+    let start = lines.len().saturating_sub(25);
+    lines[start..].join("\n")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -122,10 +178,27 @@ fn display_method(m: DisplayMethod) -> ObsDisplayCaptureMethod {
 /// Video settings for libobs. Note the scaler: libobs-rs defaults to Lanczos, the most
 /// expensive filter, which is wasteful for a background recorder. Bicubic is plenty for
 /// normal PCs and bilinear is the cheapest option for the low-power mode.
-fn video_info(cfg: &Config) -> libobs_wrapper::data::video::ObsVideoInfo {
+fn video_info(cfg: &Config, mode: VideoMode) -> libobs_wrapper::data::video::ObsVideoInfo {
+    if mode == VideoMode::Safe {
+        return ObsVideoInfoBuilder::new()
+            .fps_num(30)
+            .fps_den(1)
+            .base_width(1920)
+            .base_height(1080)
+            .output_width(1280)
+            .output_height(720)
+            .gpu_conversion(false)
+            .scale_type(ObsScaleType::Bilinear)
+            .build();
+    }
     let (bw, bh) = base_resolution(cfg);
     let (ow, oh) = output_size(bw, bh, cfg.resolution);
     ObsVideoInfoBuilder::new()
+        .adapter(if mode == VideoMode::SecondAdapter {
+            1
+        } else {
+            0
+        })
         .fps_num(cfg.fps)
         .fps_den(1)
         .base_width(bw)
@@ -152,14 +225,55 @@ fn base_resolution(cfg: &Config) -> (u32, u32) {
 impl Engine {
     /// Start libobs and build the first scene + replay buffer from `cfg`.
     /// The OBS runtime must already be on disk (see `runtime::ensure_obs`).
-    pub fn start(cfg: &Config, module_config_dir: &Path) -> EngineResult<Engine> {
+    ///
+    /// OBS's log is written to `log_dir`. If OBS can't set up video the normal way, Rewind
+    /// tries the second graphics adapter and then safe video settings before giving up.
+    pub fn start(cfg: &Config, module_config_dir: &Path, log_dir: &Path) -> EngineResult<Engine> {
         std::fs::create_dir_all(module_config_dir).map_err(err("creating OBS config dir"))?;
-        let video = video_info(cfg);
-        let context = StartupInfo::new()
-            .set_video_info(video)
-            .set_module_config_path(ObsPath::new(module_config_dir.to_string_lossy().as_ref()))
-            .start()
-            .map_err(err("starting OBS"))?;
+        let _ = std::fs::create_dir_all(log_dir);
+        let mut first_error: Option<String> = None;
+        for mode in [VideoMode::Normal, VideoMode::SecondAdapter, VideoMode::Safe] {
+            // The first attempt's log is the one that explains the problem; later attempts
+            // get their own file so they don't overwrite it.
+            let log_file = match mode {
+                VideoMode::Normal => obs_log_path(log_dir),
+                VideoMode::SecondAdapter => log_dir.join("obs-second-adapter.log"),
+                VideoMode::Safe => log_dir.join("obs-safe-video.log"),
+            };
+            let mut startup = StartupInfo::new()
+                .set_video_info(video_info(cfg, mode))
+                .set_module_config_path(ObsPath::new(module_config_dir.to_string_lossy().as_ref()));
+            if let Ok(logger) = libobs_wrapper::logger::FileLogger::from_file(&log_file) {
+                startup = startup.set_logger(Box::new(logger));
+            }
+            match startup.start() {
+                Ok(context) => {
+                    let mut engine = Self::with_context(context, cfg, mode)?;
+                    if let Some(note) = mode.note() {
+                        engine.notes.push(note.to_string());
+                    }
+                    return Ok(engine);
+                }
+                Err(e) => {
+                    let video_problem = matches!(e, ObsError::ResetVideoFailure(_));
+                    let msg = format!("starting OBS: {e}");
+                    log::warn!("OBS didn't start ({mode:?}): {msg}");
+                    first_error.get_or_insert(msg);
+                    // Only a video setup failure is worth retrying differently.
+                    if !video_problem {
+                        break;
+                    }
+                }
+            }
+        }
+        Err(first_error.unwrap_or_else(|| "starting OBS failed".into()))
+    }
+
+    fn with_context(
+        context: ObsContext,
+        cfg: &Config,
+        video_mode: VideoMode,
+    ) -> EngineResult<Engine> {
         let mut engine = Engine {
             context,
             replay: None,
@@ -172,6 +286,7 @@ impl Engine {
             notes: Vec::new(),
             cpu_encoding: false,
             encoder_label: String::new(),
+            video_mode,
         };
         engine.build(cfg)?;
         Ok(engine)
@@ -190,11 +305,14 @@ impl Engine {
         self._scene_items.clear();
         self.scene = None;
 
-        let video = video_info(cfg);
+        let video = video_info(cfg, self.video_mode);
         self.context
             .reset_video(video)
             .map_err(err("applying video settings"))?;
         self.build(cfg)?;
+        if let Some(note) = self.video_mode.note() {
+            self.notes.push(note.to_string());
+        }
         if was_running {
             self.set_buffer_active(true)?;
         }

@@ -7,6 +7,7 @@ use eframe::egui::{
     RichText, Sense, Shape, Stroke, StrokeKind, Ui,
 };
 
+use super::glass;
 use super::i18n::t;
 use super::theme::*;
 
@@ -287,7 +288,8 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, tip: &str, color: Color32) -> Respon
         } else {
             pal().card_hi
         };
-        ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(10), glass::thin(fill, 0.7));
     }
     let col = if pressed {
         pal().accent
@@ -333,13 +335,15 @@ pub fn text_button(ui: &mut Ui, icon: Option<Icon>, label: &str, enabled: bool) 
     } else {
         pal().card_hi
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
-    ui.painter().rect_stroke(
-        rect,
-        CornerRadius::same(10),
-        Stroke::new(1.0, pal().stroke),
-        StrokeKind::Inside,
-    );
+    if !glass::button(ui, resp.id, rect, 99.0, fill, 0.6, pressed) {
+        ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(10),
+            Stroke::new(1.0, pal().stroke),
+            StrokeKind::Inside,
+        );
+    }
     let col = if enabled { pal().text } else { pal().faint };
     let mut x = rect.left() + 14.0;
     if let Some(i) = icon {
@@ -387,7 +391,10 @@ pub fn primary_button(ui: &mut Ui, label: &str, keycap: Option<&str>, enabled: b
     } else {
         base
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(14), fill);
+    let solid = if enabled { 0.92 } else { 0.5 };
+    if !glass::button(ui, resp.id, rect, 99.0, fill, solid, pressed) {
+        ui.painter().rect_filled(rect, CornerRadius::same(14), fill);
+    }
     let fg = if enabled {
         pal().on_accent
     } else {
@@ -437,6 +444,9 @@ pub fn primary_button(ui: &mut Ui, label: &str, keycap: Option<&str>, enabled: b
 
 /// iOS-style switch.
 pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
+    if glass::on() {
+        return glass_toggle(ui, on);
+    }
     let (rect, mut resp) = ui.allocate_exact_size(vec2(42.0, 24.0), Sense::click());
     if resp.clicked() {
         *on = !*on;
@@ -477,6 +487,42 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// The switch as Liquid Glass: the knob lifts into a clear lens while it's pressed or moving.
+fn glass_toggle(ui: &mut Ui, on: &mut bool) -> Response {
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(51.0, 24.0), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+        if *on {
+            super::effects::queue_current(rect.center());
+        }
+    }
+    let knob = vec2(30.0, 20.0);
+    let home = if *on {
+        rect.right() - 2.0 - knob.x / 2.0
+    } else {
+        rect.left() + 2.0 + knob.x / 2.0
+    };
+    let look = glass::thumb(
+        ui,
+        resp.id,
+        rect,
+        Rect::from_center_size(pos2(home, rect.center().y), knob),
+        resp.is_pointer_button_down_on(),
+        vec2(12.0, 8.5),
+    );
+    // The track fills as the knob passes over it.
+    let from = rect.left() + 2.0 + knob.x / 2.0;
+    let t = ((look.rect.center().x - from) / (rect.width() - 4.0 - knob.x)).clamp(0.0, 1.0);
+    let r = CornerRadius::same(12);
+    ui.painter()
+        .rect_filled(rect, r, pal().text.gamma_multiply(0.20 * (1.0 - t)));
+    ui.painter()
+        .rect_filled(rect, r, pal().accent.gamma_multiply(t));
+    glass::paint_thumb(ui, &look, Color32::from_gray(250));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// A row of mutually exclusive pills. The highlight slides between options when animations
 /// are on. Returns true when the selection changed.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
@@ -491,14 +537,21 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
         .collect();
     let total_w: f32 = galleys.iter().map(|g| g.size().x + 26.0).sum::<f32>() + 8.0;
     let (rect, bg) = ui.allocate_exact_size(vec2(total_w, 36.0), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(11), pal().deep);
-    ui.painter().rect_stroke(
+    let glassy = glass::on();
+    let round = if glassy { 18 } else { 11 };
+    ui.painter().rect_filled(
         rect,
-        CornerRadius::same(11),
-        Stroke::new(1.0, pal().stroke),
-        StrokeKind::Inside,
+        CornerRadius::same(round),
+        glass::thin(pal().deep, 0.5),
     );
+    if !glassy {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(round),
+            Stroke::new(1.0, pal().stroke),
+            StrokeKind::Inside,
+        );
+    }
 
     let mut segs: Vec<Rect> = Vec::with_capacity(options.len());
     let mut x = rect.left() + 4.0;
@@ -511,7 +564,18 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
         x += w;
     }
     let selected = options.iter().position(|(o, _)| *o == *value);
-    if let Some(si) = selected {
+    let mut moving = None;
+    if let (Some(si), true) = (selected, glassy) {
+        let held = ui.input(|i| i.pointer.primary_down())
+            && ui.ctx().is_being_dragged(bg.id.with(("seg", si)))
+            || ui
+                .ctx()
+                .read_response(bg.id.with(("seg", si)))
+                .is_some_and(|r| r.is_pointer_button_down_on());
+        let look = glass::thumb(ui, bg.id, rect, segs[si], held, vec2(8.0, 8.0));
+        glass::selection(ui, look.rect, 99.0, 1.0 - 0.7 * look.lift);
+        moving = (look.lift > 0.01).then_some(look);
+    } else if let Some(si) = selected {
         let target = segs[si];
         let ax =
             ui.ctx()
@@ -534,8 +598,11 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
         let resp = ui.interact(seg, bg.id.with(("seg", i)), Sense::click());
         let is_sel = selected == Some(i);
         if !is_sel && resp.hovered() {
-            ui.painter()
-                .rect_filled(seg, CornerRadius::same(8), pal().card_hi);
+            ui.painter().rect_filled(
+                seg,
+                CornerRadius::same(if glassy { 14 } else { 8 }),
+                glass::thin(pal().card_hi, 0.6),
+            );
         }
         let col = if is_sel {
             pal().accent
@@ -553,6 +620,10 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
             *value = *opt;
             changed = true;
         }
+    }
+    // Over the labels, so the lens bends them as it passes.
+    if let Some(look) = &moving {
+        glass::paint_thumb(ui, look, Color32::TRANSPARENT);
     }
     changed
 }
@@ -607,13 +678,15 @@ pub fn chip(ui: &mut Ui, text: &str) {
         .layout_no_wrap(text.to_string(), FontId::proportional(12.5), pal().muted);
     let (rect, _) = ui.allocate_exact_size(vec2(g.size().x + 20.0, 26.0), Sense::hover());
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(13), pal().deep);
-    ui.painter().rect_stroke(
-        rect,
-        CornerRadius::same(13),
-        Stroke::new(1.0, pal().stroke),
-        StrokeKind::Inside,
-    );
+        .rect_filled(rect, CornerRadius::same(13), glass::thin(pal().deep, 0.5));
+    if !glass::on() {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(13),
+            Stroke::new(1.0, pal().stroke),
+            StrokeKind::Inside,
+        );
+    }
     ui.painter().galley(
         pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0),
         g,
@@ -640,7 +713,7 @@ pub fn ring(ui: &mut Ui, size: f32, fraction: f32, active: bool, big: &str, smal
             Stroke::new(5.0, pal().accent.gamma_multiply(0.04 + 0.035 * k)),
         );
     }
-    p.circle_stroke(c, r, Stroke::new(9.0, pal().deep));
+    p.circle_stroke(c, r, Stroke::new(9.0, glass::thin(pal().deep, 0.6)));
     p.circle_stroke(c, r, Stroke::new(1.0, pal().stroke));
     let frac = fraction.clamp(0.0, 1.0);
     if frac > 0.002 {
@@ -702,7 +775,10 @@ pub fn accent_pill(ui: &mut Ui, label: &str, enabled: bool) -> Response {
     } else {
         pal().hover
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(11), fill);
+    let solid = if enabled { 0.92 } else { 0.5 };
+    if !glass::button(ui, resp.id, rect, 99.0, fill, solid, pressed) {
+        ui.painter().rect_filled(rect, CornerRadius::same(11), fill);
+    }
     let fg = if enabled {
         pal().on_accent
     } else {
@@ -736,15 +812,17 @@ pub fn danger_pill(ui: &mut Ui, label: &str) -> Response {
     } else {
         pal().danger_bg
     };
-    ui.painter().rect_filled(
-        rect,
-        CornerRadius::same(11),
-        if pressed {
-            fill.lerp_to_gamma(Color32::BLACK, 0.10)
-        } else {
-            fill
-        },
-    );
+    if !glass::button(ui, resp.id, rect, 99.0, fill, 0.9, pressed) {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(11),
+            if pressed {
+                fill.lerp_to_gamma(Color32::BLACK, 0.10)
+            } else {
+                fill
+            },
+        );
+    }
     let y = rect.center().y + if pressed { 1.0 } else { 0.0 };
     ui.painter().galley(
         pos2(rect.center().x - g.size().x / 2.0, y - g.size().y / 2.0),
@@ -758,7 +836,7 @@ pub fn danger_pill(ui: &mut Ui, label: &str) -> Response {
 pub fn progress_bar(ui: &mut Ui, fraction: f32, width: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(width, 8.0), Sense::hover());
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(4), pal().deep);
+        .rect_filled(rect, CornerRadius::same(4), glass::thin(pal().deep, 0.6));
     let f = ui.ctx().animate_value_with_time(
         ui.next_auto_id(),
         fraction.clamp(0.0, 1.0),

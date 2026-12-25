@@ -1,0 +1,90 @@
+# Liquid Glass add-on: what each kind of glass looks like. The drawing code is in the app;
+# this file only holds the numbers. crates/core/src/glass.rs says what each one means.
+#
+# Adapted from the materials of rust-glass, https://github.com/MasterKPG/rust-glass
+# Copyright (c) 2026 Mohammad Amara, used under the MIT license (see THIRD_PARTY_NOTICES.md).
+
+version = 1
+name = "Liquid Glass"
+author = "MasterKPG"
+
+# Cards, the side bar and buttons.
+[materials.regular]
+refraction = 17.0
+depth = 13.0
+outer_refraction = 3.0
+outer_depth = 4.0
+dispersion = 0.10
+blur = 4.2
+light_range = [0.49, 0.992]
+dark_range = [0.114, 0.585]
+range_slope = [0.34, 0.92]
+saturation = 1.12
+rim = 0.42
+rim_width = 0.8
+rim_base = 0.34
+dark_edge = 0.74
+edge_sides = 1.0
+light_spill = 0.0
+inner_glow = 0.4
+inner_shadow = 0.024
+shadow = 0.013
+shadow_radius = 5.8
+shadow_y = 6.5
+shadow_tint = 0.0
+shadow_hollow = 0.0
+tint_response = 1.0
+
+# Things that float above the page: dialogs, notifications, the apply bar.
+[materials.thick]
+refraction = 34.0
+depth = 26.0
+outer_refraction = 4.0
+outer_depth = 5.0
+dispersion = 0.10
+blur = 11.0
+light_range = [0.49, 0.992]
+dark_range = [0.114, 0.44]
+range_slope = [0.34, 0.92]
+saturation = 1.2
+rim = 0.42
+rim_width = 0.8
+rim_base = 0.34
+dark_edge = 0.74
+edge_sides = 1.0
+light_spill = 0.0
+inner_glow = 0.4
+inner_shadow = 0.024
+shadow = 0.126
+shadow_radius = 24.0
+shadow_y = 7.0
+shadow_tint = 0.35
+shadow_hollow = 0.0
+tint_response = 1.0
+
+# The lens a switch or a selection turns into while it moves.
+[materials.lens]
+refraction = 17.4
+depth = 7.4
+outer_refraction = 6.0
+outer_depth = 1.6
+dispersion = 0.0
+blur = 0.0
+light_range = [0.09, 1.0]
+dark_range = [0.083, 1.0]
+range_slope = [0.0, 0.0]
+saturation = 1.0
+rim = 0.35
+rim_width = 0.75
+rim_base = 0.06
+dark_edge = 0.8
+edge_sides = 1.0
+light_spill = 0.0
+inner_glow = 0.14
+inner_shadow = 0.0
+shadow = 0.1
+shadow_radius = 8.3
+shadow_y = 7.7
+shadow_tint = 0.0
+shadow_hollow = 1.0
+tint_response = 0.0
