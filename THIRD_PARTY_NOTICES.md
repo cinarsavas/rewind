@@ -11,6 +11,7 @@ Rewind is licensed GPL-3.0-or-later. The combined work is distributed under GPL-
 | [Inter](https://rsms.me/inter/) | Interface typeface (embedded) | SIL Open Font License 1.1 (`crates/app/assets/Inter-LICENSE.txt`) |
 | [Vosk](https://github.com/alphacep/vosk-api) | Optional offline speech recognition (downloaded on demand) | Apache-2.0 |
 | Vosk small language models | Optional (downloaded on demand) | Apache-2.0 |
+| [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and the Whisper base model | Optional voice double-check (downloaded on demand with its `LICENSE.txt`) | MIT |
 | [FFmpeg](https://ffmpeg.org) ([BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds)) | Optional hover previews and trimming; unmodified `ffmpeg.exe`, downloaded on demand with its `LICENSE.txt` | GPL-3.0-or-later |
 | [tray-icon](https://github.com/tauri-apps/tray-icon), [global-hotkey](https://github.com/tauri-apps/global-hotkey) | Tray and hotkeys | MIT OR Apache-2.0 |
 | [windows-sys](https://github.com/microsoft/windows-rs), [windows](https://github.com/microsoft/windows-rs) | Windows API bindings | MIT OR Apache-2.0 |

@@ -2,6 +2,11 @@
 
 All notable changes are listed here. The section for a tag becomes that release's notes.
 
+## [Unreleased]
+
+### Fixed
+- **The Whisper check add-on can be downloaded again.** Add-ons said "Not available from this release" because whisper.cpp moved its Windows builds, so 0.3.8 and 0.3.10 were published without it.
+
 ## [0.3.10]
 
 0.3.9 was never released on its own; its fixes are part of this version.

@@ -41,9 +41,15 @@ MODEL_URL = "https://alphacephei.com/vosk/models/{name}.zip"
 FFMPEG_URL = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
 
 # Whisper (whisper.cpp) for the optional voice double-check. The model is multilingual, so it
-# covers Turkish and English. Skipped with a warning if the download layout ever changes.
-WHISPER_BIN_URL = "https://github.com/ggml-org/whisper.cpp/releases/latest/download/whisper-bin-x64.zip"
-WHISPER_MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin"
+# covers Turkish and English. Both are pinned to exact files: whisper.cpp's "latest" release
+# stopped carrying Windows builds, which quietly dropped this add-on from our releases. To
+# update, pick a release that has whisper-bin-x64.zip and change the version and its SHA-256.
+WHISPER_VERSION = "v1.9.2"
+WHISPER_BIN_URL = f"https://github.com/ggml-org/whisper.cpp/releases/download/{WHISPER_VERSION}/whisper-bin-x64.zip"
+WHISPER_BIN_SHA256 = "49dcc16de826f20bd53d44f947a1ae49dfa81f86cad67a64d80820cb192d674a"
+WHISPER_MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base-q5_1.bin"
+WHISPER_MODEL_SHA256 = "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898"
+WHISPER_LICENSE_URL = f"https://raw.githubusercontent.com/ggml-org/whisper.cpp/{WHISPER_VERSION}/LICENSE"
 
 # Celebration painters compiled into the app; a pack simply unlocks them.
 EFFECT_STYLES = ["shine", "sparkle", "creeper", "ripple", "confetti", "comet", "bloom", "bolt"]
@@ -54,6 +60,15 @@ def fetch(url: str) -> bytes:
     req = urllib.request.Request(url, headers={"User-Agent": "rewind-pack-builder"})
     with urllib.request.urlopen(req, timeout=300) as r:
         return r.read()
+
+
+def fetch_pinned(url: str, expected: str) -> bytes:
+    """Download a file that must have exactly this SHA-256."""
+    data = fetch(url)
+    got = hashlib.sha256(data).hexdigest()
+    if got != expected:
+        raise RuntimeError(f"{url} has SHA-256 {got}, expected {expected}")
+    return data
 
 
 def sha256(path: pathlib.Path) -> str:
@@ -142,7 +157,7 @@ def main() -> int:
 
         print("Whisper voice check")
         try:
-            wz = zipfile.ZipFile(io.BytesIO(fetch(WHISPER_BIN_URL)))
+            wz = zipfile.ZipFile(io.BytesIO(fetch_pinned(WHISPER_BIN_URL, WHISPER_BIN_SHA256)))
             server = next((n for n in wz.namelist() if n.lower().endswith("whisper-server.exe")), None)
             if server is None:
                 raise RuntimeError("whisper-server.exe not found in the whisper.cpp build")
@@ -152,12 +167,14 @@ def main() -> int:
             for n in wz.namelist():
                 if n.startswith(folder) and "/" not in n[len(folder):] and n.lower().endswith((".dll", "whisper-server.exe")):
                     (wdir / pathlib.PurePosixPath(n).name).write_bytes(wz.read(n))
-            (wdir / "ggml-base-q5_1.bin").write_bytes(fetch(WHISPER_MODEL_URL))
+            (wdir / "ggml-base-q5_1.bin").write_bytes(fetch_pinned(WHISPER_MODEL_URL, WHISPER_MODEL_SHA256))
+            (wdir / "LICENSE.txt").write_bytes(fetch(WHISPER_LICENSE_URL))
             p = out / "voice-whisper.zip"
             flat_zip(wdir, p)
             lines += ["[whisper]", f"url = {toml_str(f'{base}/{p.name}')}", f"sha256 = {toml_str(sha256(p))}", f"size_bytes = {p.stat().st_size}", ""]
         except Exception as e:  # never block a release on the optional add-on
-            print(f"warning: skipping the Whisper add-on: {e}", file=sys.stderr)
+            # The ::warning:: form puts it on the summary page of the GitHub Actions run.
+            print(f"::warning::This release has no Whisper add-on: {e}", flush=True)
 
     effects_file = out / "effects-basic.toml"
     styles = ", ".join(f'"{s}"' for s in EFFECT_STYLES)
